@@ -275,3 +275,30 @@ func TestSortedOptions(t *testing.T) {
 		t.Fatalf("芯片应按自然序排序,得到 %+v", chips)
 	}
 }
+
+func TestHistoryCacheReusesAndRefreshesGroups(t *testing.T) {
+	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	dims := map[string]string{"refurbClearModel": "macmini"}
+	s := newTestServer(t, "", []history.Record{
+		rec(history.KindListed, "M1", "翻新 Mac mini Apple M4 芯片", t0, 450000, dims),
+	})
+
+	g1, err := s.history.groups()
+	if err != nil || len(g1) != 1 {
+		t.Fatalf("首次读取应得到 1 组: %v %v", g1, err)
+	}
+	g2, err := s.history.groups()
+	if err != nil || &g1[0] != &g2[0] {
+		t.Fatal("档案文件未变动时应直接复用已缓存的全量分组切片")
+	}
+
+	if err := history.Append(s.cfg.History.Path, []history.Record{
+		rec(history.KindListed, "M2", "翻新 Mac mini Apple M4 Pro 芯片", t0.Add(time.Hour), 750000, dims),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g3, err := s.history.groups()
+	if err != nil || len(g3) != 2 {
+		t.Fatalf("档案追加新记录后缓存应自动刷新为 2 组,得到 %d (%v)", len(g3), err)
+	}
+}

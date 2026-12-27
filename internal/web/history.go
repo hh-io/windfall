@@ -23,12 +23,13 @@ import (
 type historyCache struct {
 	path string
 
-	mu    sync.Mutex
-	size  int64
-	mod   time.Time
-	recs  []history.Record
-	sales []history.Sale
-	bad   int
+	mu        sync.Mutex
+	size      int64
+	mod       time.Time
+	recs      []history.Record
+	sales     []history.Sale
+	allGroups []history.Group
+	bad       int
 }
 
 func (c *historyCache) load() ([]history.Sale, int, error) {
@@ -38,6 +39,18 @@ func (c *historyCache) load() ([]history.Sale, int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sales, c.bad, nil
+}
+
+// groups 返回全量记录按配置分好的组(与历史价格页共用 history.Select)。
+// 货架页与规则预览都要读它,结果只随档案文件变化,缓存后无需在每次筛选点击时
+// 对几万次历史售卖重复做标题正则解析与摘要计算。
+func (c *historyCache) groups() ([]history.Group, error) {
+	if err := c.refresh(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.allGroups, nil
 }
 
 // records 返回原始记录(按写入顺序)。概览页的「最近变动」要看逐条的调价,折叠后就没了。
@@ -64,7 +77,9 @@ func (c *historyCache) refresh() error {
 	if err != nil {
 		return err
 	}
-	c.recs, c.sales, c.bad = recs, history.Fold(recs), bad
+	sales := history.Fold(recs)
+	groups, _ := history.Select(sales, history.Filter{})
+	c.recs, c.sales, c.allGroups, c.bad = recs, sales, groups, bad
 	c.size, c.mod = fi.Size(), fi.ModTime()
 	return nil
 }

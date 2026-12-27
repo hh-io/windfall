@@ -153,12 +153,13 @@ func (s *Server) historyGroups() ([]history.Group, error) {
 	if !s.cfg.History.IsEnabled() {
 		return nil, nil
 	}
-	sales, _, err := s.history.load()
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	groups, err := s.history.groups()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, fmt.Errorf("读取历史档案失败: %w", err)
 	}
-	// 与历史价格页共用 Select:两处各自分组的话,同一个配置在两页上会对不上号。
-	groups, _ := history.Select(sales, history.Filter{})
 	return groups, nil
 }
 
