@@ -377,6 +377,9 @@ func (f *RuleFile) keepComments(i, start, end int, body []renderedLine) []string
 	above := map[string][]string{}
 	var pending []string
 	cur := ""
+	if strings.TrimSpace(f.lines[start]) != "-" {
+		cur = linePath(f.lines[start], fieldIndent)
+	}
 	for n := start + 1; n <= end; n++ {
 		l := f.lines[n]
 		t := strings.TrimSpace(l)

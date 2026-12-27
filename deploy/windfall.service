@@ -27,7 +27,7 @@ ExecStart=/opt/windfall/windfall -config /etc/windfall/config.yaml
 StateDirectory=windfall
 
 # 想在 Web 控制台里改规则,就放开配置文件的写权限(ProtectSystem=strict 下 /etc 只读),
-# 并让 refurb 用户能写它:sudo chown windfall /etc/windfall/config.yaml
+# 并让 windfall 用户能写它:sudo chown windfall /etc/windfall/config.yaml
 # 控制台本身由配置里的 web.listen 开启,口令写进上面的 EnvironmentFile(REFURB_WEB_TOKEN=...)。
 # ReadWritePaths=/etc/windfall/config.yaml
 

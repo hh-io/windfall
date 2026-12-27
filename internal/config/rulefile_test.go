@@ -305,6 +305,17 @@ func TestBlockListCommentsAreKept(t *testing.T) {
 	if string(out) != want {
 		t.Fatalf("块列表里的注释应按原顺序挪到字段上方:\n%s", out)
 	}
+
+	// 规则首行直接是块列表字段(而非 name)时,取值上的注释同样不能丢。
+	leadBlock := "rules:\n  - regions:\n      - CN  # 大陆\n    name: a\n"
+	f2 := mustRuleFile(t, leadBlock)
+	out2, err := f2.Replace(0, f2.Entries()[0].Rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out2), "# 大陆\n    regions: [CN]") {
+		t.Fatalf("首字段为块列表时注释被丢掉了:\n%s", out2)
+	}
 }
 
 func TestNormalizeRejectsBadInput(t *testing.T) {

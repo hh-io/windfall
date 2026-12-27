@@ -223,3 +223,34 @@ func TestTrendIsDailyLowest(t *testing.T) {
 		}
 	}
 }
+
+// 同一配置同时在架两个不同价格的货号时,只要其中一件命中 max_price 规则,
+// 该配置就必须稳定标出命中规则,不能随状态库 map 的遍历顺序时有时无。
+func TestCatalogSKUMergesRulesAcrossItemsDeterministically(t *testing.T) {
+	dims := map[string]string{"refurbClearModel": "macmini", "tsMemorySize": "16gb", "dimensionCapacity": "256gb"}
+	const title = "翻新 Mac mini Apple M4 芯片 (配备 10 核中央处理器和 10 核图形处理器)"
+	expensive := catalogEntry("M_HI", title, 450000, dims)
+	cheap := catalogEntry("M_LO", title, 380000, dims)
+
+	rules, err := filter.New([]filter.Rule{{Name: "低于四千", MaxPrice: 4000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		st := state.New()
+		st.Items["CN/mac/"+expensive.PartNumber] = expensive
+		st.Items["CN/mac/"+cheap.PartNumber] = cheap
+		s := newTestServer(t, "", nil)
+		s.src = &recordingSource{snap: app.Snapshot{
+			State: st, Rules: rules, Scopes: []app.ScopeInfo{{Region: "CN", Category: "mac"}},
+		}}
+		var resp catalogResponse
+		if err := json.Unmarshal(get(t, s, "/api/catalog").Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		sku := resp.SPUs[0].SKUs[0]
+		if sku.Price != 380000 || !equalStrings(sku.Rules, []string{"低于四千"}) {
+			t.Fatalf("期望最低价 380000 且稳定命中规则,实际 price=%d rules=%v", sku.Price, sku.Rules)
+		}
+	}
+}

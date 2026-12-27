@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -200,7 +201,16 @@ func buildCatalogSPUs(snap app.Snapshot, groups []history.Group) []catalogSPU {
 
 	for _, sc := range snap.Scopes {
 		scopes[sc.Key()] = sc
-		for _, e := range st.ScopeEntries(sc.Region, sc.Category) {
+		entries := st.ScopeEntries(sc.Region, sc.Category)
+		// 先按价格、货号排成确定次序:状态库是无序 map,同一配置挂着多个不同价的货号时,
+		// 最低标价对应的链接与命中的规则顺序都不该随遍历次序随机跳动。
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].PriceCents != entries[j].PriceCents {
+				return entries[i].PriceCents < entries[j].PriceCents
+			}
+			return entries[i].PartNumber < entries[j].PartNumber
+		})
+		for _, e := range entries {
 			p := e.Product()
 			id := catalog.Identify(p)
 			b := get(sc, id, e.Currency)
@@ -208,8 +218,12 @@ func buildCatalogSPUs(snap app.Snapshot, groups []history.Group) []catalogSPU {
 			if sku == nil {
 				sku = newCatalogSKU(id, p)
 				sku.Price = e.PriceCents
-				sku.Rules = rules(sc, p, id.Spec)
 				b.skus[id.Key] = sku
+			}
+			for _, name := range rules(sc, p, id.Spec) {
+				if !slices.Contains(sku.Rules, name) {
+					sku.Rules = append(sku.Rules, name)
+				}
 			}
 			sku.Items = append(sku.Items, catalogItem{
 				PartNumber: e.PartNumber, URL: e.URL, Price: e.PriceCents, FirstSeen: e.FirstSeen,

@@ -326,7 +326,7 @@ func (s *Server) handleRulePreview(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Rule config.EditableRule `json:"rule"`
 	}
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -605,7 +605,7 @@ func (s *Server) prepareChange(req changeRequest) (before, after []byte, cfg *co
 
 func (s *Server) handleRuleDiff(w http.ResponseWriter, r *http.Request) {
 	var req changeRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -625,7 +625,7 @@ func (s *Server) handleRuleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req changeRequest
-	if err := decodeBody(r, &req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -669,8 +669,8 @@ func writeChangeError(w http.ResponseWriter, err error) {
 // maxBody 是请求体上限。一条规则的 JSON 不过几百字节。
 const maxBody = 64 << 10
 
-func decodeBody(r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("请求内容不是合法的 JSON: %w", err)
@@ -693,7 +693,7 @@ func (s *Server) writable() (bool, string) {
 		return false, "配置文件所在的文件系统对本进程只读:docker-compose 默认以 :ro 挂载配置," +
 			"systemd 单元的 ProtectSystem=strict 也会让 /etc 只读。要在网页里改规则,按 README「Web 控制台」一节放开写权限"
 	case errors.Is(err, fs.ErrPermission):
-		return false, "进程没有写配置文件的权限:Docker 容器以 uid 1000 运行,systemd 单元以 refurb 用户运行," +
+		return false, "进程没有写配置文件的权限:Docker 容器以 uid 1000 运行,systemd 单元以 windfall 用户运行," +
 			"配置文件要对它可写"
 	default:
 		return false, "配置文件不可写: " + err.Error()
