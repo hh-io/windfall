@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hh-io/windfall/internal/apple"
+	"github.com/hh-io/windfall/internal/catalog"
 	"github.com/hh-io/windfall/internal/filter"
 	"github.com/hh-io/windfall/internal/history"
 )
@@ -111,13 +112,16 @@ type groupJSON struct {
 	// Symbol 是价格前缀。坐标轴刻度要在浏览器里格式化,符号表只维护在 apple 包一处。
 	Symbol string `json:"symbol"`
 
-	Chip     string `json:"chip"`
-	CPUCores int    `json:"cpu_cores"`
-	GPUCores int    `json:"gpu_cores"`
-	Nano     bool   `json:"nano"`
-	Model    string `json:"model"`
-	Memory   string `json:"memory"`
-	Storage  string `json:"storage"`
+	Chip       string `json:"chip"`
+	CPUCores   int    `json:"cpu_cores"`
+	GPUCores   int    `json:"gpu_cores"`
+	Nano       bool   `json:"nano"`
+	Model      string `json:"model"`
+	ModelLabel string `json:"model_label,omitempty"`
+	Size       string `json:"size,omitempty"`
+	Memory     string `json:"memory"`
+	Storage    string `json:"storage"`
+	Color      string `json:"color,omitempty"`
 
 	OnSale  bool       `json:"on_sale"`
 	Low     int64      `json:"low"`
@@ -128,6 +132,7 @@ type groupJSON struct {
 
 type optionJSON struct {
 	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
 	Count int    `json:"count"`
 }
 
@@ -179,6 +184,22 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	query.Chips = splitParam(q.Get("chip"))
 	query.Memory = splitParam(q.Get("memory"))
 	query.Storage = splitParam(q.Get("storage"))
+	if v := strings.TrimSpace(q.Get("min_memory_gb")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "min_memory_gb 必须是非负整数")
+			return
+		}
+		query.MinMemoryGB = n
+	}
+	if v := strings.TrimSpace(q.Get("min_storage_gb")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "min_storage_gb 必须是非负整数")
+			return
+		}
+		query.MinStorageGB = n
+	}
 	if v := q.Get("nano"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -195,16 +216,28 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	groups, unknown := history.Select(sales, f)
 
+	keys := splitParam(q.Get("keys"))
+	var keySet map[string]bool
+	if len(keys) > 0 {
+		keySet = make(map[string]bool, len(keys))
+		for _, k := range keys {
+			keySet[k] = true
+		}
+	}
+
 	status, text := q.Get("status"), strings.ToLower(strings.TrimSpace(q.Get("q")))
 	resp := historyResponse{
 		TotalSales: len(sales), BadLines: bad, UnknownMemory: unknown,
-		Groups: []groupJSON{},
+		Groups: []groupJSON{}, Options: emptyOptions(),
 	}
 	if len(sales) > 0 {
 		first := sales[0].ListedAt
 		resp.Since = &first
 	}
 	for _, g := range groups {
+		if keySet != nil && !keySet[g.Key] {
+			continue
+		}
 		gj := toGroupJSON(g)
 		if (status == "on" && !gj.OnSale) || (status == "off" && gj.OnSale) {
 			continue
@@ -219,14 +252,15 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		resp.Groups = append(resp.Groups, gj)
 	}
 
-	// 筛选项的候选值只按地区与分类取,不受其余条件影响:
-	// 否则选中「M5 Pro」之后,芯片那一栏就只剩 M5 Pro 自己,想换成别的得先清空。
-	sf, err := scoped.Filter()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	// 按 keys 精确取单配置历史(价格页内嵌走势图)时不需要级联候选表,省掉无谓遍历。
+	if keySet == nil {
+		opts, err := collectCascadingOptions(sales, scoped, query, category)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		resp.Options = opts
 	}
-	resp.Options = collectOptions(sales, sf)
 	writeJSON(w, resp)
 }
 
@@ -234,16 +268,20 @@ func toGroupJSON(g history.Group) groupJSON {
 	latest := g.Latest()
 	spec := filter.ParseSpec(latest.Title)
 	lo, hi := g.PriceRange()
+	model := latest.Dimensions[history.ModelDimension]
 	out := groupJSON{
 		Key: g.Key, Title: latest.Title, URL: latest.URL,
 		Region: latest.Region, Category: latest.Category,
 		Currency: latest.Currency, Symbol: apple.CurrencySymbol(latest.Currency),
 		Chip: spec.Chip, CPUCores: spec.CPUCores, GPUCores: spec.GPUCores, Nano: spec.NanoTexture,
-		Model:   latest.Dimensions[history.ModelDimension],
-		Memory:  latest.Dimensions[apple.MemoryDimension],
-		Storage: latest.Dimensions[apple.CapacityDimension],
-		OnSale:  latest.DelistedAt.IsZero(),
-		Low:     lo, High: hi, Current: latest.Price(),
+		Model:      model,
+		ModelLabel: catalog.SPU{Category: latest.Category, Model: model}.Label(),
+		Size:       latest.Dimensions[catalog.SizeDimension],
+		Memory:     latest.Dimensions[apple.MemoryDimension],
+		Storage:    latest.Dimensions[apple.CapacityDimension],
+		Color:      latest.Dimensions[history.ColorDimension],
+		OnSale:     latest.DelistedAt.IsZero(),
+		Low:        lo, High: hi, Current: latest.Price(),
 		Sales: make([]saleJSON, 0, len(g.Sales)),
 	}
 	for _, s := range g.Sales {
@@ -277,21 +315,94 @@ func groupContains(g history.Group, text string) bool {
 	return false
 }
 
-func collectOptions(sales []history.Sale, f history.Filter) historyOptions {
-	models, chips, memory, storage := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
-	groups, _ := history.Select(sales, f)
+// collectCascadingOptions 按「机型 → 芯片 → 内存 → 存储」的层级做级联分面计数:
+// 每一层只受上级条件约束、不受同层自身约束,这样选中 Mac Studio 后芯片与内存只剩
+// Mac Studio 真实拥有的档位,同时仍可在同层内多选芯片或多选内存档位。
+func collectCascadingOptions(sales []history.Sale, scoped, query history.Query, category string) (historyOptions, error) {
+	selectFor := func(q history.Query) ([]history.Group, error) {
+		f, err := q.Filter()
+		if err != nil {
+			return nil, err
+		}
+		gs, _ := history.Select(sales, f)
+		return gs, nil
+	}
+
+	allGroups, err := selectFor(scoped)
+	if err != nil {
+		return emptyOptions(), err
+	}
+	chipGroups := allGroups
+	if len(query.Models) > 0 {
+		q := scoped
+		q.Models = query.Models
+		if chipGroups, err = selectFor(q); err != nil {
+			return emptyOptions(), err
+		}
+	}
+	memGroups := chipGroups
+	if len(query.Chips) > 0 {
+		q := scoped
+		q.Models = query.Models
+		q.Chips = query.Chips
+		if memGroups, err = selectFor(q); err != nil {
+			return emptyOptions(), err
+		}
+	}
+	stoGroups := memGroups
+	if len(query.Memory) > 0 || query.MinMemoryGB > 0 {
+		q := scoped
+		q.Models = query.Models
+		q.Chips = query.Chips
+		q.Memory = query.Memory
+		q.MinMemoryGB = query.MinMemoryGB
+		if stoGroups, err = selectFor(q); err != nil {
+			return emptyOptions(), err
+		}
+	}
+
 	// 按配置计数而不是按售卖次数:筛选项旁边的数字对应的是列表里会出现几行。
-	for _, g := range groups {
-		latest := g.Latest()
-		bump(models, latest.Dimensions[history.ModelDimension])
-		bump(chips, filter.ParseSpec(latest.Title).Chip)
-		bump(memory, latest.Dimensions[apple.MemoryDimension])
-		bump(storage, latest.Dimensions[apple.CapacityDimension])
+	models, chips, memory, storage := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	for _, g := range allGroups {
+		bump(models, g.Latest().Dimensions[history.ModelDimension])
 	}
+	for _, g := range chipGroups {
+		bump(chips, filter.ParseSpec(g.Latest().Title).Chip)
+	}
+	for _, g := range memGroups {
+		bump(memory, g.Latest().Dimensions[apple.MemoryDimension])
+	}
+	for _, g := range stoGroups {
+		bump(storage, g.Latest().Dimensions[apple.CapacityDimension])
+	}
+
+	modelOpts := make([]optionJSON, 0, len(models))
+	for v, n := range models {
+		modelOpts = append(modelOpts, optionJSON{
+			Value: v,
+			Label: catalog.SPU{Category: category, Model: v}.Label(),
+			Count: n,
+		})
+	}
+	sort.Slice(modelOpts, func(i, j int) bool {
+		ra := catalog.SPU{Category: category, Model: modelOpts[i].Value}.Rank()
+		rb := catalog.SPU{Category: category, Model: modelOpts[j].Value}.Rank()
+		if ra != rb {
+			return ra < rb
+		}
+		return naturalLess(modelOpts[i].Value, modelOpts[j].Value)
+	})
+
+	chipOpts := sortedOptions(chips)
+	// 芯片新的在前(M5 Pro 在 M4 前),与价格页一致。
+	slices.Reverse(chipOpts)
+
 	return historyOptions{
-		Models: sortedOptions(models), Chips: sortedOptions(chips),
-		Memory: sortedOptions(memory), Storage: sortedOptions(storage),
-	}
+		Models:  modelOpts,
+		Chips:   chipOpts,
+		Memory:  sortedOptions(memory),
+		Storage: sortedOptions(storage),
+	}, nil
 }
 
 func emptyOptions() historyOptions {

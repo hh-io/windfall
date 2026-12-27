@@ -232,9 +232,33 @@ func TestHistoryAPI(t *testing.T) {
 	if resp.UnknownMemory != 1 {
 		t.Errorf("unknown_memory 应为 1,得到 %d", resp.UnknownMemory)
 	}
-	// 筛选项的候选值不受芯片、内存条件影响,否则选中一项后就换不到别的。
-	if len(resp.Options.Memory) != 2 || resp.Options.Memory[0].Value != "16gb" {
-		t.Errorf("内存候选值应为 16gb、48gb 且按容量排序,得到 %+v", resp.Options.Memory)
+	// 级联分面:Models 保留同分类全部机型并附带可读名称;Chips 保留同级可选(本例未限机型);
+	// Memory 受已选芯片 M5 Pro 约束,只剩 48gb,不再混入 MacBook Air 的 16gb。
+	if len(resp.Options.Models) != 2 || resp.Options.Models[0].Label != "MacBook Air" || resp.Options.Models[1].Label != "MacBook Pro" {
+		t.Errorf("机型候选应按货架次序排列并带展示名,得到 %+v", resp.Options.Models)
+	}
+	if len(resp.Options.Chips) != 2 || resp.Options.Chips[0].Value != "M5 Pro" {
+		t.Errorf("芯片候选应新代次在前且不因自身筛选消失,得到 %+v", resp.Options.Chips)
+	}
+	if len(resp.Options.Memory) != 1 || resp.Options.Memory[0].Value != "48gb" {
+		t.Errorf("选中 M5 Pro 后内存候选应级联收窄为 48gb,得到 %+v", resp.Options.Memory)
+	}
+
+	// 选中机型后,芯片与内存级联收窄到该机型。
+	decode("/api/history?region=CN&category=mac&model=macbookpro")
+	if len(resp.Options.Chips) != 1 || resp.Options.Chips[0].Value != "M5 Pro" {
+		t.Errorf("限定 macbookpro 后芯片候选应只剩 M5 Pro,得到 %+v", resp.Options.Chips)
+	}
+
+	// 下限筛选与按 keys 精确取单配置。
+	decode("/api/history?region=CN&category=mac&min_memory_gb=32")
+	if len(resp.Groups) != 1 || resp.Groups[0].Memory != "48gb" {
+		t.Errorf("min_memory_gb=32 应只命中 48gb,得到 %+v", resp.Groups)
+	}
+	targetKey := resp.Groups[0].Key
+	decode("/api/history?region=CN&category=mac&keys=" + targetKey)
+	if len(resp.Groups) != 1 || resp.Groups[0].Key != targetKey {
+		t.Errorf("按 keys 查询应精确返回目标配置,得到 %+v", resp.Groups)
 	}
 
 	decode("/api/history?region=CN&category=mac&status=off")

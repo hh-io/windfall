@@ -1,27 +1,46 @@
-// 历史价格:按地区、分类与规格筛出配置,看每个配置历次上架的价格走势。
+// 历史价格:按地区、分类与级联规格(机型 → 芯片 → 内存 → 存储)筛出配置,
+// 看单配置历次上架的阶梯走势,或同图对比多档内存/规格的历史价格。
 // 已下架的配置照样可查——这正是历史档案存在的理由。
 import {
-  api, h, s, icon, emptyState, popover, debounce, niceStep,
+  api, h, icon, emptyState, debounce,
   fmtPrice, fmtAmount, fmtDate, fmtDateTime, fmtDuration, fmtCount, toDate,
 } from './lib.js';
+import { fmtCap, fmtSize, gbOf, fmtGB } from './spec.js';
+import { trendChart, dailyTrend, drawStepChart, saleEnd } from './trend.js';
 
-const DIMS = [
-  { key: 'model', label: '机型', option: 'models' },
-  { key: 'chip', label: '芯片', option: 'chips' },
-  { key: 'memory', label: '内存', option: 'memory' },
-  { key: 'storage', label: '存储', option: 'storage' },
-];
 const DAY = 86400000;
+const MAX_COMPARE = 6;
+const SWATCH = {
+  silver: '#E3E4E6', spaceblack: '#2E2E33', space_gray: '#7D7E82', midnight: '#2F3846', starlight: '#EFE3D0',
+  skyblue: '#A9C6DE', blue: '#5C7EA8', indigo: '#4B5788', purple: '#B9A7D6', pink: '#F2C1CC', blush: '#EBC7C0',
+  orange: '#F09A52', yellow: '#F5D86A', citrus: '#E3DC74', green: '#A8C69F',
+};
 
-// 容量维度的取值是小写 slug(48gb),展示时还原成常见写法。
-const cap = (v) => (v ? v.replace(/(\d)(gb|tb)$/i, (_, d, u) => d + u.toUpperCase()) : '');
-
-function specParts(g) {
-  return [g.memory && cap(g.memory), g.storage && cap(g.storage), g.nano && '纳米纹理'].filter(Boolean);
+function colorName(g) {
+  const m = /\s[-–—]\s([^-–—]+)$/.exec(g.title || '');
+  return m ? m[1].trim() : (g.color ? fmtCap(g.color) : '');
 }
 
-function saleEnd(sale, now) {
-  return sale.delisted_at ? toDate(sale.delisted_at).getTime() : now;
+function specHeadline(g) {
+  const parts = [];
+  if (g.size) parts.push(fmtSize(g.size));
+  else if (g.model_label) parts.push(g.model_label);
+  if (g.chip) parts.push(g.chip);
+  if (g.cpu_cores) parts.push(`${g.cpu_cores}核/${g.gpu_cores}核`);
+  return parts.length >= 2 ? parts.join(' · ') : g.title;
+}
+
+function specTags(g) {
+  const parts = [];
+  if (g.memory) parts.push(fmtCap(g.memory));
+  if (g.storage) parts.push(fmtCap(g.storage));
+  if (g.nano) parts.push('纳米纹理');
+  return parts;
+}
+
+function firstAt(g, cents) {
+  for (const x of g.sales) for (const p of x.prices) if (p.cents === cents) return p.at;
+  return null;
 }
 
 export function mount(view, { meta, params, setParams }) {
@@ -31,6 +50,7 @@ export function mount(view, { meta, params, setParams }) {
   }
 
   const allCategories = [...meta.categories, ...meta.archive_only];
+  const initMinMem = Math.max(0, Number(params.get('min_memory_gb')) || 0);
   const st = {
     region: meta.regions.includes(params.get('region')) ? params.get('region') : meta.regions[0],
     category: allCategories.includes(params.get('category')) ? params.get('category') : allCategories[0],
@@ -38,43 +58,70 @@ export function mount(view, { meta, params, setParams }) {
     q: params.get('q') || '',
     sel: params.get('sel') || '',
     range: params.get('range') === '90d' ? '90d' : 'all',
-    dims: Object.fromEntries(DIMS.map((d) => [d.key, (params.get(d.key) || '').split(',').filter(Boolean)])),
+    mode: params.get('mode') === 'compare' ? 'compare' : 'single',
+    memMode: initMinMem > 0 ? 'min' : 'exact',
+    minMem: initMinMem,
+    dims: {
+      model: (params.get('model') || '').split(',').filter(Boolean),
+      chip: (params.get('chip') || '').split(',').filter(Boolean),
+      memory: initMinMem > 0 ? [] : (params.get('memory') || '').split(',').filter(Boolean),
+      storage: (params.get('storage') || '').split(',').filter(Boolean),
+    },
   };
   let data = null;
   let ctrl = null;
-  let closePop = null;
+  let scrolledInit = false;
 
   const sub = h('p', { text: '正在读取档案…' });
-  const filters = h('section', { class: 'card filters', 'aria-label': '筛选' });
+  const modeWrap = h('div', { class: 'head-right' });
+  const filterCard = h('section', { class: 'card hfilters', 'aria-label': '筛选' });
+  const topBar = h('div', { class: 'hf-top' });
+  const specBar = h('div', { class: 'hf-specs' });
+  filterCard.append(topBar, specBar);
+
   const listEl = h('div', { class: 'hist-list' });
   const detailEl = h('article', { class: 'card hist-detail', 'aria-live': 'polite' });
   const body = h('section', { class: 'hist' }, listEl, detailEl);
   view.append(
-    h('header', { class: 'page-head' }, h('div', null, h('h1', { text: '历史价格' }), sub)),
-    filters, body,
+    h('header', { class: 'page-head' }, h('div', null, h('h1', { text: '历史价格' }), sub), modeWrap),
+    filterCard, body,
   );
 
   function syncURL() {
     const p = new URLSearchParams();
     p.set('region', st.region);
     p.set('category', st.category);
-    for (const d of DIMS) if (st.dims[d.key].length) p.set(d.key, st.dims[d.key].join(','));
+    if (st.dims.model.length) p.set('model', st.dims.model.join(','));
+    if (st.dims.chip.length) p.set('chip', st.dims.chip.join(','));
+    if (st.memMode === 'min' && st.minMem > 0) p.set('min_memory_gb', String(st.minMem));
+    else if (st.dims.memory.length) p.set('memory', st.dims.memory.join(','));
+    if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
     if (st.status !== 'all') p.set('status', st.status);
     if (st.q) p.set('q', st.q);
     if (st.sel) p.set('sel', st.sel);
     if (st.range !== 'all') p.set('range', st.range);
+    if (st.mode === 'compare') p.set('mode', 'compare');
     setParams(p);
   }
 
   function query() {
     const p = new URLSearchParams({ region: st.region, category: st.category, status: st.status });
-    for (const d of DIMS) if (st.dims[d.key].length) p.set(d.key, st.dims[d.key].join(','));
+    if (st.dims.model.length) p.set('model', st.dims.model.join(','));
+    if (st.dims.chip.length) p.set('chip', st.dims.chip.join(','));
+    if (st.memMode === 'min' && st.minMem > 0) p.set('min_memory_gb', String(st.minMem));
+    else if (st.dims.memory.length) p.set('memory', st.dims.memory.join(','));
+    if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
     if (st.q) p.set('q', st.q);
     return p;
   }
 
-  // 筛选栏只在挂载时画一次,加载完只换掉条件标签与状态按钮:整栏重绘会让正在输入的
-  // 搜索框掉字,也会让「添加条件」浮层跟着消失,勾一个取值就得重新点开一次。
+  function hasAnyFilter() {
+    return Boolean(st.dims.model.length || st.dims.chip.length || st.dims.memory.length ||
+      st.minMem > 0 || st.dims.storage.length || st.status !== 'all' || st.q);
+  }
+
+  const reloadSoon = debounce(() => load(), 120);
+
   async function load() {
     ctrl?.abort();
     ctrl = new AbortController();
@@ -90,135 +137,275 @@ export function mount(view, { meta, params, setParams }) {
     } finally {
       listEl.removeAttribute('aria-busy');
     }
+    const hadSel = Boolean(st.sel);
     if (!data.groups.some((g) => g.key === st.sel)) st.sel = data.groups[0]?.key || '';
     syncURL();
     renderHead();
-    syncFilters();
+    renderModelsBar();
+    renderSpecRows();
     renderList();
     renderDetail();
+    if (hadSel && !scrolledInit) {
+      scrolledInit = true;
+      listEl.querySelector('.grp[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function renderHead() {
     if (!data.since) {
       sub.textContent = '档案还没有记录:监控跑完第一轮后才会生成。';
-      return;
+    } else {
+      sub.textContent = `档案始于 ${fmtDate(data.since, { year: true })},共 ${fmtCount(data.total_sales)} 次售卖。按机型、芯片与内存快速查看或对比历次翻新价。`;
     }
-    sub.textContent = `档案始于 ${fmtDate(data.since, { year: true })},共 ${fmtCount(data.total_sales)} 次售卖。已下架的配置同样可以查。`;
+    const canCompare = data.groups.length > 1;
+    modeWrap.replaceChildren(
+      h('div', { class: 'seg sm', role: 'group', 'aria-label': '展示模式' },
+        [['single', '单配置详单'], ['compare', '多规格对比']].map(([v, label]) => h('button', {
+          type: 'button',
+          'aria-pressed': String(st.mode === v),
+          disabled: v === 'compare' && !canCompare,
+          title: v === 'compare' && !canCompare ? '筛出至少 2 个配置后可同图对比走势' : '',
+          onclick: () => {
+            st.mode = v;
+            syncURL();
+            renderHead();
+            renderDetail();
+          },
+        }, label))),
+    );
   }
 
-  function toggle(key, value) {
+  // ---------- 顶部筛选条(搜索框只在挂载时建一次,避免输入掉字) ----------
+
+  const regionSel = h('select', { class: 'select sm', id: 'f-region', 'aria-label': '地区' },
+    meta.regions.map((r) => h('option', { value: r, selected: r === st.region }, r)));
+  regionSel.addEventListener('change', () => {
+    st.region = regionSel.value;
+    st.sel = '';
+    load();
+  });
+  const catSel = h('select', { class: 'select sm', id: 'f-category', 'aria-label': '分类' },
+    allCategories.map((c) => h('option', { value: c, selected: c === st.category },
+      meta.archive_only.includes(c) ? `${c}(仅归档)` : c)));
+  catSel.addEventListener('change', () => {
+    st.category = catSel.value;
+    st.dims = { model: [], chip: [], memory: [], storage: [] };
+    st.minMem = 0;
+    st.memMode = 'exact';
+    st.sel = '';
+    load();
+  });
+
+  const modelPillsEl = h('div', { class: 'hf-models', role: 'group', 'aria-label': '机型' });
+
+  const statusSeg = h('div', { class: 'seg sm', role: 'group', 'aria-label': '在售状态' },
+    [['all', '全部'], ['on', '在售'], ['off', '已下架']].map(([v, label]) => h('button', {
+      type: 'button', 'aria-pressed': String(st.status === v), 'data-value': v,
+      onclick: () => {
+        st.status = v;
+        syncStatusSeg();
+        load();
+      },
+    }, label)));
+
+  const searchInput = h('input', {
+    class: 'input sm hf-search', id: 'f-q', type: 'search', placeholder: '标题关键词或部件号', value: st.q,
+    'aria-label': '搜索标题或部件号',
+  });
+  searchInput.addEventListener('input', debounce(() => {
+    st.q = searchInput.value.trim();
+    load();
+  }, 250));
+
+  topBar.append(
+    h('div', { class: 'hf-scope' },
+      meta.regions.length > 1 ? regionSel : h('span', { class: 'tag k-mute', text: st.region }),
+      allCategories.length > 1 ? catSel : h('span', { class: 'tag k-mute', text: st.category })),
+    modelPillsEl,
+    h('div', { class: 'hf-right' }, statusSeg, searchInput),
+  );
+
+  function syncStatusSeg() {
+    for (const b of statusSeg.querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', String(b.dataset.value === st.status));
+    }
+  }
+
+  function renderModelsBar() {
+    const opts = data?.options?.models || [];
+    if (!opts.length) {
+      modelPillsEl.replaceChildren();
+      return;
+    }
+    const allBtn = h('button', {
+      class: 'pill', type: 'button', 'aria-pressed': String(st.dims.model.length === 0),
+      onclick: () => {
+        if (!st.dims.model.length) return;
+        st.dims.model = [];
+        st.dims.chip = [];
+        st.dims.memory = [];
+        st.dims.storage = [];
+        st.minMem = 0;
+        st.sel = '';
+        load();
+      },
+    }, '全部机型');
+    const btns = opts.map((o) => {
+      const on = st.dims.model.includes(o.value);
+      return h('button', {
+        class: 'pill', type: 'button', 'aria-pressed': String(on),
+        onclick: () => {
+          // 切机型时清掉下级规格(芯片/内存/存储),避免带着 MacBook Pro 的 M5 Pro 切到 Mac Studio 出现空列表。
+          st.dims.model = on && st.dims.model.length === 1 ? [] : [o.value];
+          st.dims.chip = [];
+          st.dims.memory = [];
+          st.dims.storage = [];
+          st.minMem = 0;
+          st.sel = '';
+          load();
+        },
+      }, o.label || o.value, h('span', { class: 'c', text: String(o.count) }));
+    });
+    modelPillsEl.replaceChildren(allBtn, ...btns);
+  }
+
+  function toggleDim(key, value) {
     const list = st.dims[key];
     const i = list.indexOf(value);
     if (i >= 0) list.splice(i, 1);
     else list.push(value);
+    // 改芯片时不动用户已选内存里仍有效的档位;存储随内存一起交给服务端返回的新候选提示。
     st.sel = '';
+    renderSpecRows();
+    reloadSoon();
+  }
+
+  function switchMemMode(mode, memOpts) {
+    if (st.memMode === mode) return;
+    st.memMode = mode;
+    if (mode === 'min') {
+      const gbs = st.dims.memory.map(gbOf).filter((g) => g > 0);
+      st.minMem = gbs.length ? Math.min(...gbs) : 0;
+      st.dims.memory = [];
+    } else {
+      if (st.minMem > 0) {
+        const matched = memOpts.map((o) => o.value).filter((v) => gbOf(v) >= st.minMem);
+        st.dims.memory = matched;
+      }
+      st.minMem = 0;
+    }
+    st.sel = '';
+    renderSpecRows();
     load();
   }
 
-  function renderFilters() {
-    const regionSel = h('select', { class: 'select', id: 'f-region' },
-      meta.regions.map((r) => h('option', { value: r, selected: r === st.region }, r)));
-    regionSel.addEventListener('change', () => {
-      st.region = regionSel.value;
-      st.sel = '';
-      load();
-    });
-    const catSel = h('select', { class: 'select', id: 'f-category' },
-      allCategories.map((c) => h('option', { value: c, selected: c === st.category },
-        meta.archive_only.includes(c) ? `${c}(仅归档)` : c)));
-    catSel.addEventListener('change', () => {
-      st.category = catSel.value;
-      for (const d of DIMS) st.dims[d.key] = [];
-      st.sel = '';
-      load();
-    });
+  function mergeSelected(opts, selected) {
+    const byVal = new Map(opts.map((o) => [o.value, o]));
+    const extra = selected.filter((v) => !byVal.has(v)).map((v) => ({ value: v, count: 0, stale: true }));
+    return [...opts, ...extra];
+  }
 
-    const chips = chipButtons();
-    const addBtn = h('button', { class: 'chip-add', type: 'button', 'aria-haspopup': 'dialog' }, '+ 添加条件');
-    addBtn.addEventListener('click', () => {
-      if (closePop) {
-        closePop();
-        closePop = null;
-        return;
+  function renderSpecRows() {
+    const opts = data?.options || { chips: [], memory: [], storage: [] };
+    const rows = [];
+
+    const chips = mergeSelected(opts.chips || [], st.dims.chip);
+    if (chips.length) {
+      const modelScope = st.dims.model.length === 1
+        ? ((opts.models || []).find((m) => m.value === st.dims.model[0])?.label || st.dims.model[0])
+        : '';
+      rows.push(h('div', { class: 'pf-row' },
+        h('span', { class: 'pf-lbl', title: modelScope ? `已按 ${modelScope} 联动收窄` : '', text: '芯片' }),
+        h('div', { class: 'pf-opts' },
+          h('button', {
+            class: 'pill', type: 'button', 'aria-pressed': String(!st.dims.chip.length),
+            onclick: () => { if (st.dims.chip.length) { st.dims.chip = []; st.sel = ''; load(); } },
+          }, '不限'),
+          chips.map((o) => h('button', {
+            class: ['pill', o.stale && 'ghost'], type: 'button',
+            'aria-pressed': String(st.dims.chip.includes(o.value)),
+            onclick: () => toggleDim('chip', o.value),
+          }, o.value, h('span', { class: 'c', text: String(o.count) }))))));
+    }
+
+    const mems = mergeSelected(opts.memory || [], st.dims.memory);
+    if (mems.length || st.minMem > 0) {
+      const modeSwitch = h('div', { class: 'seg xs mode-seg', role: 'group', 'aria-label': '内存筛选模式' },
+        [['exact', '多选'], ['min', '≥ 下限']].map(([m, label]) => h('button', {
+          type: 'button', 'aria-pressed': String(st.memMode === m),
+          onclick: () => switchMemMode(m, opts.memory || []),
+        }, label)));
+      let memPills;
+      if (st.memMode === 'min') {
+        const gbs = [...new Set([...mems.map((o) => gbOf(o.value)), st.minMem].filter((g) => g > 0))].sort((a, b) => a - b);
+        memPills = [
+          h('button', {
+            class: 'pill', type: 'button', 'aria-pressed': String(!st.minMem),
+            onclick: () => { if (st.minMem) { st.minMem = 0; st.sel = ''; load(); } },
+          }, '不限'),
+          ...gbs.map((gb) => h('button', {
+            class: 'pill', type: 'button', 'aria-pressed': String(st.minMem === gb),
+            onclick: () => { st.minMem = st.minMem === gb ? 0 : gb; st.sel = ''; load(); },
+          }, `≥ ${fmtGB(gb)}`)),
+        ];
+      } else {
+        memPills = [
+          h('button', {
+            class: 'pill', type: 'button', 'aria-pressed': String(!st.dims.memory.length),
+            onclick: () => { if (st.dims.memory.length) { st.dims.memory = []; st.sel = ''; load(); } },
+          }, '不限'),
+          ...mems.map((o) => h('button', {
+            class: ['pill', o.stale && 'ghost'], type: 'button',
+            'aria-pressed': String(st.dims.memory.includes(o.value)),
+            onclick: () => toggleDim('memory', o.value),
+          }, fmtCap(o.value), h('span', { class: 'c', text: String(o.count) }))),
+        ];
       }
-      closePop = popover(addBtn, optionPanel(), filters);
-    });
+      rows.push(h('div', { class: 'pf-row' },
+        h('span', { class: 'pf-lbl', text: '内存' }),
+        h('div', { class: 'pf-opts' }, modeSwitch, h('span', { class: 'pf-div', 'aria-hidden': 'true' }), ...memPills)));
+    }
 
-    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': '在售状态' },
-      [['all', '全部'], ['on', '在售'], ['off', '已下架']].map(([v, label]) =>
+    const stos = mergeSelected(opts.storage || [], st.dims.storage);
+    if (stos.length) {
+      rows.push(h('div', { class: 'pf-row' },
+        h('span', { class: 'pf-lbl', text: '存储' }),
+        h('div', { class: 'pf-opts' },
+          h('button', {
+            class: 'pill', type: 'button', 'aria-pressed': String(!st.dims.storage.length),
+            onclick: () => { if (st.dims.storage.length) { st.dims.storage = []; st.sel = ''; load(); } },
+          }, '不限'),
+          stos.map((o) => h('button', {
+            class: ['pill', o.stale && 'ghost'], type: 'button',
+            'aria-pressed': String(st.dims.storage.includes(o.value)),
+            onclick: () => toggleDim('storage', o.value),
+          }, fmtCap(o.value), h('span', { class: 'c', text: String(o.count) }))))));
+    }
+
+    if (hasAnyFilter() && data) {
+      const sales = data.groups.reduce((n, g) => n + g.sales.length, 0);
+      rows.push(h('div', { class: 'hf-summary' },
+        h('span', { class: 'muted', text: `已筛出 ${fmtCount(data.groups.length)} 个配置 · ${fmtCount(sales)} 次售卖` }),
         h('button', {
-          type: 'button', 'aria-pressed': String(st.status === v), 'data-value': v,
+          class: 'linkish', type: 'button',
           onclick: () => {
-            st.status = v;
+            st.dims = { model: [], chip: [], memory: [], storage: [] };
+            st.minMem = 0;
+            st.memMode = 'exact';
+            st.status = 'all';
+            st.q = '';
+            st.sel = '';
+            searchInput.value = '';
+            syncStatusSeg();
             load();
           },
-        }, label)));
+        }, '重置全部筛选')));
+    }
 
-    const search = h('input', {
-      class: 'input', id: 'f-q', type: 'search', placeholder: '标题关键词或部件号', value: st.q,
-    });
-    search.addEventListener('input', debounce(() => {
-      st.q = search.value.trim();
-      load();
-    }, 300));
-
-    filters.replaceChildren(
-      h('div', { class: 'field' }, h('label', { for: 'f-region', text: '地区' }), regionSel),
-      h('div', { class: 'field' }, h('label', { for: 'f-category', text: '分类' }), catSel),
-      h('div', { class: 'field' }, h('span', { text: '规格' }), h('div', { class: 'spec' }, chips, addBtn)),
-      h('div', { class: 'field push' }, h('span', { text: '状态' }), seg),
-      h('div', { class: 'field search' }, h('label', { for: 'f-q', text: '搜索' }), search),
-    );
+    specBar.replaceChildren(...rows);
   }
 
-  function syncFilters() {
-    const add = filters.querySelector('.chip-add');
-    filters.querySelectorAll('.spec .chipx').forEach((c) => c.remove());
-    add?.before(...chipButtons());
-    filters.querySelectorAll('.seg button').forEach((b) => {
-      b.setAttribute('aria-pressed', String(b.dataset.value === st.status));
-    });
-  }
-
-  function chipButtons() {
-    return DIMS.flatMap((d) => st.dims[d.key].map((v) => {
-      const label = `${d.label} ${d.key === 'memory' || d.key === 'storage' ? cap(v) : v}`;
-      return h('button', {
-        class: 'chipx', type: 'button', 'aria-label': `移除条件 ${label}`, onclick: () => toggle(d.key, v),
-      }, label, icon('close', 14));
-    }));
-  }
-
-  function optionPanel() {
-    const panel = h('div', { class: 'opt-panel' });
-    const draw = () => {
-      const sections = DIMS.map((d) => {
-        const opts = data?.options?.[d.option] || [];
-        if (!opts.length) return null;
-        return h('div', null, h('h3', { text: d.label }), h('div', { class: 'opts' }, opts.map((o) => {
-          const on = st.dims[d.key].includes(o.value);
-          return h('button', {
-            class: 'opt', type: 'button', 'aria-pressed': String(on),
-            onclick: () => {
-              const list = st.dims[d.key];
-              if (on) list.splice(list.indexOf(o.value), 1);
-              else list.push(o.value);
-              st.sel = '';
-              draw();
-              reloadSoon();
-            },
-          }, d.key === 'memory' || d.key === 'storage' ? cap(o.value) : o.value, h('span', { class: 'c', text: o.count }));
-        })));
-      }).filter(Boolean);
-      panel.replaceChildren(...(sections.length ? sections
-        : [h('p', { class: 'muted', text: '这个范围里还没有可选的规格。' })]));
-    };
-    draw();
-    return panel;
-  }
-
-  // 连续勾选几个取值时合并成一次请求。
-  const reloadSoon = debounce(load, 150);
+  // ---------- 左侧配置列表(结构化卡片,颜色与纳米纹理一目了然) ----------
 
   function renderList() {
     const groups = data.groups;
@@ -230,17 +417,24 @@ export function mount(view, { meta, params, setParams }) {
     ];
     if (!groups.length) {
       items.push(emptyState(data.since ? '没有匹配的配置' : '档案还是空的',
-        data.since ? '换个条件试试,或者清掉一些规格。' : '监控跑完第一轮后就会有记录。'));
+        data.since ? '换个条件试试,或者点上方「重置全部筛选」。' : '监控跑完第一轮后就会有记录。'));
     }
     for (const g of groups) {
       const last = g.sales[g.sales.length - 1];
       const count = g.on_sale || !last.delisted_at
         ? `${g.sales.length} 次售卖`
         : `${g.sales.length} 次 · 最近 ${fmtDate(last.delisted_at)} 下架`;
+      const color = colorName(g);
+      const specs = specTags(g);
       const btn = h('button', {
-        class: 'grp', type: 'button', 'aria-current': String(g.key === st.sel),
+        class: 'grp', type: 'button', 'aria-current': String(g.key === st.sel && st.mode === 'single'),
+        title: g.title,
         onclick: () => {
           st.sel = g.key;
+          if (st.mode === 'compare') {
+            st.mode = 'single';
+            renderHead();
+          }
           syncURL();
           body.classList.add('show-detail');
           view.classList.add('detail-open');
@@ -249,17 +443,21 @@ export function mount(view, { meta, params, setParams }) {
           renderDetail();
         },
       },
-      h('div', { class: 'top' },
-        h('span', { class: 'name', text: g.title }),
+      h('div', { class: 'grp-head' },
+        h('span', { class: 'name', text: specHeadline(g) }),
         h('span', { class: ['tag', g.on_sale ? 'k-ok' : 'k-mute'], text: g.on_sale ? '在售' : '已下架' })),
-      h('span', { class: 'spec', text: specParts(g).join(' · ') || g.chip || g.category }),
+      h('div', { class: 'grp-spec' },
+        specs.length ? h('span', { text: specs.join(' · ') }) : null,
+        g.color ? h('span', { class: 'grp-color' },
+          h('span', { class: ['swc', g.nano && 'nano'], style: { background: SWATCH[g.color] || '#C7C7CC' } }),
+          color) : null),
       h('div', { class: 'bottom' },
         h('span', { text: count }),
         h('span', { class: 'num', text: g.low === g.high ? fmtPrice(g.low, g.symbol) : `${fmtPrice(g.low, g.symbol)} – ${fmtAmount(g.high)}` })));
       items.push(btn);
     }
-    if (data.truncated) items.push(h('p', { class: 'note info', text: '配置太多,只列出了最近的 300 个。加几个规格条件缩小范围。' }));
-    if (data.unknown_memory > 0 && st.dims.memory.length) {
+    if (data.truncated) items.push(h('p', { class: 'note info', text: '配置太多,只列出了最近的 300 个。点选上方机型或内存条件缩小范围。' }));
+    if (data.unknown_memory > 0 && (st.dims.memory.length || st.minMem > 0)) {
       items.push(h('p', { class: 'note', text: `另有 ${data.unknown_memory} 次售卖缺少内存维度,无法判断是否符合内存条件。开启 http.fill_missing_memory 后,新的记录会自动补齐。` }));
     }
     if (data.bad_lines > 0) {
@@ -268,13 +466,23 @@ export function mount(view, { meta, params, setParams }) {
     listEl.replaceChildren(...items);
   }
 
+  // ---------- 右侧详情 / 多规格走势对比 ----------
+
   let resizeObs = null;
   let drawFrame = 0;
 
   function renderDetail() {
     resizeObs?.disconnect();
     cancelAnimationFrame(drawFrame);
-    const g = data?.groups.find((x) => x.key === st.sel);
+    if (!data?.groups?.length) {
+      detailEl.replaceChildren(emptyState('选一个配置', '左侧列表里的每一行是同一配置的全部售卖。'));
+      return;
+    }
+    if (st.mode === 'compare' && data.groups.length > 1) {
+      renderCompare();
+      return;
+    }
+    const g = data.groups.find((x) => x.key === st.sel);
     if (!g) {
       detailEl.replaceChildren(emptyState('选一个配置', '左侧列表里的每一行是同一配置的全部售卖。'));
       return;
@@ -293,23 +501,127 @@ export function mount(view, { meta, params, setParams }) {
       g.chip,
       g.cpu_cores && `${g.cpu_cores} 核 CPU`,
       g.gpu_cores && `${g.gpu_cores} 核 GPU`,
-      g.memory && `${cap(g.memory)} 内存`,
-      g.storage && `${cap(g.storage)} 存储`,
+      g.memory && `${fmtCap(g.memory)} 内存`,
+      g.storage && `${fmtCap(g.storage)} 存储`,
       g.nano && '纳米纹理',
     ].filter(Boolean).join(' · ');
+
+    const priceLink = g.model
+      ? `#/prices?${new URLSearchParams({ m: `${g.region}/${g.category}|${g.model}` })}`
+      : '#/prices';
 
     const head = h('div', { class: 'detail-head' },
       h('div', null,
         h('div', { class: 'tags' },
           h('span', { class: ['tag', g.on_sale ? 'k-ok' : 'k-mute'] }, h('span', { class: 'dot' }), g.on_sale ? '在售' : '已下架'),
-          h('span', { class: 'tag k-mute mono', text: `${g.region}/${g.category}` })),
+          h('span', { class: 'tag k-mute mono', text: `${g.region}/${g.category}` }),
+          g.model_label ? h('span', { class: 'tag k-mute', text: g.model_label }) : null),
         h('h2', { text: g.title }),
         specLine ? h('p', { text: specLine }) : null),
-      g.on_sale && last.url
-        ? h('a', { class: 'btn primary', href: last.url, target: '_blank', rel: 'noopener noreferrer' }, '去官网看看', icon('external', 14))
-        : null);
+      h('div', { class: 'detail-acts' },
+        h('a', { class: 'btn sm', href: priceLink }, icon('bell', 14), '价格页设提醒'),
+        g.on_sale && last.url
+          ? h('a', { class: 'btn sm primary', href: last.url, target: '_blank', rel: 'noopener noreferrer' }, '去官网看看', icon('external', 13))
+          : null));
 
     detailEl.replaceChildren(back, head, stats(g, now), chart(g, now), salesTable(g, now));
+  }
+
+  function renderCompare() {
+    const groups = data.groups;
+    const now = Date.now();
+    const symbol = groups[0].symbol;
+    const days = st.range === '90d' ? 90 : 0;
+
+    // 优先按「芯片 + 内存」(单芯片时直接按内存档位)归组,便于直观对比 32GB/36GB/48GB 走势;
+    // 若同一档内存下只有存储或核心差异,退回按具体配置分别展示(最多 6 条)。
+    const distinctChips = new Set(groups.map((g) => g.chip).filter(Boolean));
+    const distinctMems = new Set(groups.map((g) => g.memory).filter(Boolean));
+    const bySeries = new Map();
+    for (const g of groups) {
+      let label;
+      if (distinctMems.size > 1 && distinctChips.size <= 1) {
+        label = fmtCap(g.memory) || '未知内存';
+      } else if (distinctChips.size > 1 && distinctMems.size >= 1) {
+        label = [g.chip, fmtCap(g.memory)].filter(Boolean).join(' · ') || g.model_label || '其他';
+      } else {
+        label = [g.chip, fmtCap(g.memory), fmtCap(g.storage), g.nano ? '纳米纹理' : ''].filter(Boolean).join(' · ') || g.title.slice(0, 18);
+      }
+      if (!bySeries.has(label)) bySeries.set(label, []);
+      bySeries.get(label).push(g);
+    }
+    const entries = [...bySeries.entries()]
+      .sort((a, b) => Math.min(...a[1].map((x) => x.low)) - Math.min(...b[1].map((x) => x.low)));
+    const shown = entries.slice(0, MAX_COMPARE);
+    const series = shown.map(([label, gs], idx) => ({
+      label, slot: idx, points: dailyTrend(gs, { days, now }),
+    })).filter((sr) => sr.points.length);
+
+    const rangeSeg = h('span', { class: 'seg sm', role: 'group', 'aria-label': '时间范围' },
+      [['90d', '近 3 个月'], ['all', '全部']].map(([v, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(st.range === v),
+        onclick: () => { st.range = v; syncURL(); renderCompare(); },
+      }, label)));
+
+    const chartWrap = h('div', { class: 'cmp-chart' });
+    const head = h('div', { class: 'detail-head' },
+      h('div', null,
+        h('h2', { text: '多规格历史价格对比' }),
+        h('p', {
+          text: entries.length > MAX_COMPARE
+            ? `已按规格归为 ${entries.length} 组,走势图展示价格最低的前 ${MAX_COMPARE} 组(按每日最低在架价);可继续增加条件收窄范围。`
+            : `共对比 ${series.length} 组规格的每日最低在架价;点击下方任意配置行可切回该配置的完整阶梯详单。`,
+        })),
+      rangeSeg);
+
+    const tableRows = [...groups]
+      .sort((a, b) => a.low - b.low)
+      .slice(0, 30)
+      .map((g) => h('button', {
+        class: 'cmp-row', type: 'button',
+        onclick: () => {
+          st.sel = g.key;
+          st.mode = 'single';
+          syncURL();
+          renderHead();
+          renderList();
+          renderDetail();
+        },
+      },
+      h('span', { class: 'cmp-cfg', title: g.title },
+        h('b', { text: specHeadline(g) }),
+        h('span', { class: 'muted', text: [...specTags(g), colorName(g)].filter(Boolean).join(' · ') })),
+      h('span', { class: ['tag', g.on_sale ? 'k-ok' : 'k-mute'], text: g.on_sale ? '在售' : '已下架' }),
+      h('span', { class: 'num r', text: fmtPrice(g.current, g.symbol) }),
+      h('span', { class: 'num r good', text: fmtPrice(g.low, g.symbol) }),
+      h('span', { class: 'num r muted', text: fmtPrice(g.high, g.symbol) }),
+      h('span', { class: 'r muted', text: `${g.sales.length} 次` })));
+
+    const table = h('div', { class: 'cmp-table' },
+      h('div', { class: 'cmp-row head' },
+        h('span', { text: '配置' }), h('span', { text: '状态' }),
+        h('span', { class: 'r', text: '现价 / 末价' }), h('span', { class: 'r', text: '历史最低' }),
+        h('span', { class: 'r', text: '历史最高' }), h('span', { class: 'r', text: '上架' })),
+      ...tableRows);
+
+    detailEl.replaceChildren(head, chartWrap, table);
+
+    let lastWidth = 0;
+    const draw = () => {
+      const w = chartWrap.clientWidth || 640;
+      if (Math.abs(w - lastWidth) <= 4) return;
+      lastWidth = w;
+      const fig = series.length
+        ? trendChart(series, { symbol, width: w, height: 260 })
+        : emptyState('这段时间里没有售卖记录', '切到「全部」看完整历史走势。');
+      chartWrap.replaceChildren(fig);
+    };
+    resizeObs = new ResizeObserver(() => {
+      cancelAnimationFrame(drawFrame);
+      drawFrame = requestAnimationFrame(draw);
+    });
+    resizeObs.observe(chartWrap);
+    drawFrame = requestAnimationFrame(draw);
   }
 
   function stats(g, now) {
@@ -336,7 +648,7 @@ export function mount(view, { meta, params, setParams }) {
 
   function chart(g, now) {
     const plot = h('div', { class: 'plot' });
-    const rangeSeg = h('span', { class: 'seg', role: 'group', 'aria-label': '时间范围' },
+    const rangeSeg = h('span', { class: 'seg sm', role: 'group', 'aria-label': '时间范围' },
       [['90d', '近 3 个月'], ['all', '全部']].map(([v, label]) => h('button', {
         type: 'button', 'aria-pressed': String(st.range === v),
         onclick: () => {
@@ -359,9 +671,8 @@ export function mount(view, { meta, params, setParams }) {
       const w = plot.clientWidth;
       if (w && Math.abs(w - lastWidth) > 4) {
         lastWidth = w;
-        // 在 rAF 里插入 SVG,避免 ResizeObserver 回调同步触发布局回流引起浏览器循环告警。
         cancelAnimationFrame(drawFrame);
-        drawFrame = requestAnimationFrame(() => drawChart(plot, g, now, st.range, w));
+        drawFrame = requestAnimationFrame(() => drawStepChart(plot, g, now, st.range, w));
       }
     });
     resizeObs.observe(plot);
@@ -372,7 +683,6 @@ export function mount(view, { meta, params, setParams }) {
     const rows = [...g.sales].reverse().map((x) => {
       const end = saleEnd(x, now);
       let dur = fmtDuration(end - toDate(x.listed_at).getTime());
-      // 近似时刻只知道「不晚于」:上架近似则时长只会被低估,下架近似则只会被高估,两头都近似就说不准。
       if (x.listed_approx && x.delisted_approx) dur = '未知';
       else if (x.listed_approx) dur = '≥' + dur;
       else if (x.delisted_approx) dur = '≤' + dur;
@@ -393,8 +703,6 @@ export function mount(view, { meta, params, setParams }) {
       approx ? h('p', { class: 'foot', text: '带 ≤ 的时刻只知道「不晚于」:建档时商品已在架,或是在程序停止期间下架、事后对账补记。' }) : null);
   }
 
-  // 首次加载
-  renderFilters();
   load();
 
   return () => {
@@ -402,149 +710,5 @@ export function mount(view, { meta, params, setParams }) {
     ctrl?.abort();
     resizeObs?.disconnect();
     cancelAnimationFrame(drawFrame);
-    closePop?.();
   };
-}
-
-function firstAt(g, cents) {
-  for (const x of g.sales) for (const p of x.prices) if (p.cents === cents) return p.at;
-  return null;
-}
-
-// drawChart 画阶梯价格线:每次售卖一段,售卖之间留白;浅色竖带标出在售期间。
-function drawChart(plot, g, now, range, width) {
-  const height = width < 560 ? 200 : 280;
-  const m = { l: 56, r: 20, t: 20, b: 30 };
-  const iw = width - m.l - m.r;
-  const ih = height - m.t - m.b;
-
-  const first = Math.min(...g.sales.map((x) => toDate(x.listed_at).getTime()));
-  let t0 = range === '90d' ? now - 90 * DAY : first;
-  let t1 = now;
-  if (t1 - t0 < 2 * DAY) t0 = t1 - 2 * DAY;
-  const padT = (t1 - t0) * 0.02;
-  t0 -= padT;
-  t1 += padT;
-
-  const visible = g.sales.filter((x) => saleEnd(x, now) >= t0);
-  const cents = visible.flatMap((x) => x.prices.map((p) => p.cents));
-  if (!cents.length) {
-    plot.replaceChildren(emptyState('这段时间里没有售卖', '切到「全部」看完整走势。'));
-    return;
-  }
-  const lo = Math.min(...cents);
-  const hi = Math.max(...cents);
-  const spread = Math.max(hi - lo, hi * 0.04);
-  const step = niceStep(spread * 1.4, 4);
-  const y0 = Math.floor((lo - spread * 0.2) / step) * step;
-  const y1 = Math.ceil((hi + spread * 0.2) / step) * step;
-
-  const x = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * iw;
-  const y = (c) => m.t + (1 - (c - y0) / (y1 - y0)) * ih;
-  const r1 = (v) => Math.round(v * 10) / 10;
-
-  const nodes = [];
-  // 在售竖带
-  for (const sale of visible) {
-    const a = x(toDate(sale.listed_at).getTime());
-    const b = x(saleEnd(sale, now));
-    nodes.push(s('rect', { class: 'band', x: r1(a), y: m.t, width: r1(Math.max(3, b - a)), height: ih }));
-  }
-  // 横向网格与价格刻度
-  for (let v = y0; v <= y1 + 1e-6; v += step) {
-    nodes.push(s('line', { class: v === y0 ? 'baseline' : 'gridline', x1: m.l, x2: width - m.r, y1: r1(y(v)), y2: r1(y(v)) }));
-    nodes.push(s('text', { x: m.l - 8, y: r1(y(v)) + 4, 'text-anchor': 'end' }, fmtAmount(Math.round(v))));
-  }
-  // 时间刻度:跨度够长按月,否则按天
-  const spanDays = (t1 - t0) / DAY;
-  const ticks = [];
-  if (spanDays > 50) {
-    const d = new Date(t0);
-    d.setDate(1);
-    d.setHours(0, 0, 0, 0);
-    d.setMonth(d.getMonth() + 1);
-    const every = spanDays > 400 ? 3 : spanDays > 200 ? 2 : 1;
-    for (; d.getTime() <= t1; d.setMonth(d.getMonth() + every)) {
-      ticks.push([d.getTime(), d.getMonth() === 0 ? `${d.getFullYear()}年1月` : `${d.getMonth() + 1}月`]);
-    }
-  } else {
-    const every = Math.max(1, Math.ceil(spanDays / Math.max(2, Math.floor(iw / 70))));
-    const d = new Date(t0);
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() + 1);
-    for (; d.getTime() <= t1; d.setDate(d.getDate() + every)) ticks.push([d.getTime(), fmtDate(d)]);
-  }
-  for (const [t, label] of ticks) {
-    nodes.push(s('text', { x: r1(x(t)), y: height - 8, 'text-anchor': 'middle' }, label));
-  }
-  // 历史最低
-  nodes.push(s('line', { class: 'lowline', x1: m.l, x2: width - m.r, y1: r1(y(g.low)), y2: r1(y(g.low)) }));
-  // 标签放在线的上方、让开右端:现价圆点常常就落在最低价那条线的最右头。
-  nodes.push(s('text', { class: 'lowlabel', x: width - m.r - 18, y: r1(y(g.low)) - 6, 'text-anchor': 'end' }, `最低 ${fmtAmount(g.low)}`));
-
-  // 阶梯线与端点
-  const deltas = [];
-  for (const sale of visible) {
-    const start = toDate(sale.listed_at).getTime();
-    const end = saleEnd(sale, now);
-    let d = `M${r1(x(start))} ${r1(y(sale.prices[0].cents))}`;
-    for (let i = 1; i < sale.prices.length; i++) {
-      const at = toDate(sale.prices[i].at).getTime();
-      d += `H${r1(x(at))}V${r1(y(sale.prices[i].cents))}`;
-      deltas.push({ at, from: sale.prices[i - 1].cents, to: sale.prices[i].cents });
-    }
-    d += `H${r1(Math.max(x(end), x(start) + 1))}`;
-    nodes.push(s('path', { class: 'step', d }));
-    nodes.push(s('circle', { class: 'start', cx: r1(x(start)), cy: r1(y(sale.prices[0].cents)), r: 4 }));
-    const lastC = sale.prices[sale.prices.length - 1].cents;
-    if (sale.delisted_at) {
-      nodes.push(s('circle', { class: 'end', cx: r1(x(end)), cy: r1(y(lastC)), r: 3 }));
-    } else {
-      nodes.push(s('circle', { class: 'now-halo', cx: r1(x(end)), cy: r1(y(lastC)), r: 9 }));
-      nodes.push(s('circle', { class: 'now', cx: r1(x(end)), cy: r1(y(lastC)), r: 4.5 }));
-    }
-  }
-  for (const dl of deltas.slice(-8)) {
-    const diff = dl.to - dl.from;
-    nodes.push(s('text', {
-      class: ['delta', diff > 0 && 'up'], x: r1(x(dl.at) + 6), y: r1((y(dl.from) + y(dl.to)) / 2 + 4),
-    }, (diff > 0 ? '+' : '−') + fmtAmount(Math.abs(diff))));
-  }
-
-  const guide = s('line', { class: 'guide', y1: m.t, y2: m.t + ih, visibility: 'hidden' });
-  const overlay = s('rect', { x: m.l, y: m.t, width: iw, height: ih, fill: 'transparent' });
-  const svg = s('svg', {
-    viewBox: `0 0 ${width} ${height}`, width, height, role: 'img',
-    'aria-label': `价格走势:${g.sales.length} 次上架,最低 ${fmtPrice(g.low, g.symbol)},最高 ${fmtPrice(g.high, g.symbol)}`,
-  }, nodes, guide, overlay);
-  const tip = h('div', { class: 'tip', hidden: true });
-
-  // 悬停读数:找出这一时刻在售的那次售卖以及当时的价格。
-  overlay.addEventListener('pointermove', (e) => {
-    const rect = svg.getBoundingClientRect();
-    const px = ((e.clientX - rect.left) / rect.width) * width;
-    const t = t0 + ((px - m.l) / iw) * (t1 - t0);
-    const sale = visible.find((v) => toDate(v.listed_at).getTime() <= t && t <= saleEnd(v, now));
-    guide.setAttribute('x1', r1(px));
-    guide.setAttribute('x2', r1(px));
-    guide.setAttribute('visibility', 'visible');
-    let price = null;
-    if (sale) {
-      for (const p of sale.prices) if (toDate(p.at).getTime() <= t || p === sale.prices[0]) price = p.cents;
-    }
-    tip.replaceChildren(
-      h('div', { text: fmtDateTime(t) }),
-      price !== null ? h('div', { class: 'num', text: fmtPrice(price, g.symbol) }) : h('div', { text: '未上架' }));
-    tip.hidden = false;
-    Object.assign(tip.style, {
-      left: `${(px / width) * 100}%`,
-      top: `${((price !== null ? y(price) : m.t + ih / 2) / height) * 100}%`,
-    });
-  });
-  overlay.addEventListener('pointerleave', () => {
-    guide.setAttribute('visibility', 'hidden');
-    tip.hidden = true;
-  });
-
-  plot.replaceChildren(svg, tip);
 }

@@ -10,7 +10,7 @@ import {
   K, useKeys, fmtCap, fmtSize, gbOf, fmtGB, normalizeCap,
   groupLabel, groupRank, normalizeChip, blankConds, hasConds, toRule, fromRule, describe,
 } from './spec.js';
-import { trendChart } from './trend.js';
+import { trendChart, dailyTrend, drawStepChart } from './trend.js';
 
 const REFRESH_MS = 60000;
 // 这几个维度由专门的字段表达(尺寸、内存、存储)或决定了机型本身,不进「更多条件」。
@@ -73,11 +73,15 @@ export function mount(view, { meta, params, setParams }) {
   let timer = null;
   // selMap 记录本次渲染里每个可选中的格子 / 行对应哪些配置,详情面板据此取数。
   let selMap = new Map();
+  // histCache 缓存价格页右侧面板拉取的历史序列,随定时刷新清空。
+  const histCache = new Map();
+  let detailSeq = 0;
   const st = {
     model: params.get('m') || '',
     stock: params.get('stock') === 'on' ? 'on' : 'all',
     view: params.get('view') === 'list' ? 'list' : 'matrix',
     sel: params.get('sel') || '',
+    histRange: '90d',
     conds: blankConds(),
     name: '',
     edit: params.has('edit') ? Number(params.get('edit')) : null,
@@ -136,6 +140,7 @@ export function mount(view, { meta, params, setParams }) {
       if (!stopped) timer = setTimeout(load, REFRESH_MS);
     }
     if (stopped) return;
+    histCache.clear();
     useKeys(data.keys);
     navCount(rules.rules.length);
     models = buildModels(data.spus);
@@ -746,30 +751,186 @@ export function mount(view, { meta, params, setParams }) {
 
   // ---------- 详情 ----------
 
+  function fetchHistCached(qs) {
+    if (histCache.has(qs)) return histCache.get(qs);
+    const p = api('/api/history?' + qs);
+    histCache.set(qs, p);
+    p.catch(() => { if (histCache.get(qs) === p) histCache.delete(qs); });
+    return p;
+  }
+
+  function historyParams({ selKey = '', mode = '' } = {}) {
+    const p = new URLSearchParams({ region: model.region, category: model.category });
+    if (model.model) p.set('model', model.model);
+    if (st.conds.chips.length) p.set('chip', st.conds.chips.join(','));
+    if (st.conds.memMode === 'min' && st.conds.mem > 0) p.set('min_memory_gb', String(st.conds.mem));
+    else if (st.conds.memVals.length) p.set('memory', st.conds.memVals.join(','));
+    if (st.conds.stoMode === 'min' && st.conds.sto > 0) p.set('min_storage_gb', String(st.conds.sto));
+    else if (st.conds.stoVals.length) p.set('storage', st.conds.stoVals.join(','));
+    if (selKey) p.set('sel', selKey);
+    if (mode) p.set('mode', mode);
+    return p;
+  }
+
   function renderDetail() {
     const sel = selMap.get(st.sel);
     // replaceChildren 会把 null 当成文本 "null" 插进去,先滤掉。
     detailEl.replaceChildren(...(sel ? detail(sel) : summary()).filter(Boolean));
   }
 
+  function buildSummarySeries(groups) {
+    const now = Date.now();
+    const filtered = st.conds.sizes.length
+      ? groups.filter((g) => !g.size || st.conds.sizes.includes(g.size))
+      : groups;
+    if (!filtered.length) return [];
+
+    const distinctMems = uniq(filtered.map((g) => g.memory)).sort(byGB);
+    const distinctChips = uniq(filtered.map((g) => g.chip)).sort(chipDesc);
+    const distinctSizes = uniq(filtered.map((g) => g.size));
+    const memFiltered = (st.conds.memMode !== 'min' && st.conds.memVals.length > 1) ||
+      (st.conds.memMode === 'min' && st.conds.mem > 0);
+
+    // 优先按内存档位拆线(多选 32/36/48GB 或单芯片下多档内存),
+    // 其次按芯片拆线(避免 Mac Studio 的 M3 Ultra 与 M4 Max 混成断崖),最后按尺寸拆线。
+    let groupBy;
+    let order;
+    if (distinctMems.length > 1 && (memFiltered || distinctChips.length <= 1)) {
+      groupBy = (g) => g.memory || '';
+      order = distinctMems;
+    } else if (distinctChips.length > 1) {
+      groupBy = (g) => g.chip || '';
+      order = distinctChips;
+    } else if (distinctSizes.length > 1) {
+      groupBy = (g) => g.size || '';
+      order = model.spus.map((x) => x.size).filter(Boolean);
+    } else {
+      const pts = dailyTrend(filtered, { days: 90, now });
+      return pts.length ? [{ label: model.label, slot: 0, points: pts }] : [];
+    }
+
+    const buckets = new Map();
+    for (const g of filtered) {
+      const k = groupBy(g);
+      if (!k) continue;
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(g);
+    }
+    return order
+      .filter((k) => buckets.has(k))
+      .slice(0, 6)
+      .map((k, idx) => ({
+        label: distinctSizes.includes(k) ? fmtSize(k) : (fmtCap(k) || k),
+        slot: idx,
+        points: dailyTrend(buckets.get(k), { days: 90, now }),
+      }))
+      .filter((sr) => sr.points.length);
+  }
+
   function summary() {
-    const out = [h('div', { class: 'pd-head' }, h('h2', { text: '最低在架价走势' }), h('p', { class: 'muted', text: '点矩阵里的格子或列表里的行,这里显示那个配置的各个外观、价格与链接。' }))];
+    const active = filtering();
+    const histHref = `#/history?${historyParams({ mode: 'compare' })}`;
+    const out = [
+      h('div', { class: 'pd-head' },
+        h('div', { class: 'pd-hist-head' },
+          h('h2', { text: active ? '筛选条件历史走势' : '最低在架价走势' }),
+          data.history_enabled && model.model
+            ? h('a', { class: 'pd-more-link', href: histHref }, '历史对比 ', icon('external', 11))
+            : null),
+        h('p', { class: 'muted', text: '点矩阵里的格子或列表里的行,这里直接显示该配置的阶梯历史走势、外观与链接。' })),
+    ];
     if (!data.history_enabled) {
       out.push(h('p', { class: 'note info', text: '历史档案未开启,没有走势可看。' }));
       return out;
     }
-    const order = model.spus.map((x) => x.id);
-    const series = model.spus.filter((x) => x.trend.length).map((x) => ({ label: fmtSize(x.size), slot: Math.min(order.indexOf(x.id), 2), points: x.trend }));
-    if (!series.length) {
-      out.push(h('p', { class: 'muted', text: '档案里还没有这个机型的价格记录。' }));
+    const slot = h('div', { class: 'pd-trend-slot' });
+    out.push(slot);
+
+    const drawFallback = () => {
+      const order = model.spus.map((x) => x.id);
+      const series = model.spus.filter((x) => x.trend.length).map((x) => ({ label: fmtSize(x.size), slot: Math.min(order.indexOf(x.id), 2), points: x.trend }));
+      if (!series.length) {
+        slot.replaceChildren(h('p', { class: 'muted', text: '档案里还没有这个机型的价格记录。' }));
+        return;
+      }
+      const best = series.flatMap((x) => x.points).reduce((a, b) => (b.low < a.low ? b : a));
+      slot.replaceChildren(
+        h('p', { class: 'pd-sub' }, '近 90 天最低 ', h('b', { class: 'num', text: fmtPrice(best.low, model.symbol) }), ` · ${best.day.slice(5).replace('-', '/')}`),
+        trendChart(series, { symbol: model.symbol, width: Math.max(260, detailEl.clientWidth - 28), height: 170 }),
+        h('p', { class: 'hint', text: '每天取当天在架过的最低标价;断开的地方是那几天一件都没有。' }));
+    };
+
+    if (!model.model) {
+      drawFallback();
       return out;
     }
-    const best = series.flatMap((x) => x.points).reduce((a, b) => (b.low < a.low ? b : a));
-    out.push(
-      h('p', { class: 'pd-sub' }, '近 90 天最低 ', h('b', { class: 'num', text: fmtPrice(best.low, model.symbol) }), ` · ${best.day.slice(5).replace('-', '/')}`),
-      trendChart(series, { symbol: model.symbol, width: Math.max(280, detailEl.clientWidth - 24), height: 170 }),
-      h('p', { class: 'hint', text: '每天取当天在架过的最低标价;断开的地方是那几天一件都没有。数据源没有官方原价,只能是翻新价自己跟自己比。' }));
+
+    const qs = historyParams().toString();
+    const mine = ++detailSeq;
+    slot.replaceChildren(h('p', { class: 'muted', text: '正在计算历史走势…' }));
+    fetchHistCached(qs).then((res) => {
+      if (stopped || mine !== detailSeq || selMap.has(st.sel)) return;
+      const series = buildSummarySeries(res.groups || []);
+      if (!series.length) {
+        slot.replaceChildren(h('p', { class: 'muted', text: active ? '当前筛选条件在档案里还没有近 90 天的记录。' : '档案里还没有这个机型的价格记录。' }));
+        return;
+      }
+      const best = series.flatMap((x) => x.points).reduce((a, b) => (b.low < a.low ? b : a));
+      slot.replaceChildren(
+        h('p', { class: 'pd-sub' }, '近 90 天最低 ', h('b', { class: 'num', text: fmtPrice(best.low, model.symbol) }), ` · ${best.day.slice(5).replace('-', '/')}`),
+        trendChart(series, { symbol: model.symbol, width: Math.max(260, detailEl.clientWidth - 28), height: 176 }),
+        h('p', { class: 'hint', text: '按当前条件与规格档位分别取每日最低在架价;断开的地方是那几天无货。' }));
+    }, () => {
+      if (stopped || mine !== detailSeq) return;
+      drawFallback();
+    });
     return out;
+  }
+
+  function inlineHistoryBlock(sel, best) {
+    const keys = uniq(sel.skus.filter((x) => x.sales > 0).map((x) => x.key));
+    if (!data.history_enabled || !keys.length) return null;
+
+    const hist = new URLSearchParams({ region: model.region, category: model.category, sel: best.key });
+    if (model.model) hist.set('model', model.model);
+    if (best.chip) hist.set('chip', best.chip);
+    if (best.memory) hist.set('memory', best.memory);
+
+    const plot = h('div', { class: 'plot' }, h('p', { class: 'muted', text: '正在读取历史走势…' }));
+    const rangeSeg = h('span', { class: 'seg xs', role: 'group', 'aria-label': '历史范围' },
+      [['90d', '90天'], ['all', '全部']].map(([v, label]) => h('button', {
+        type: 'button', 'aria-pressed': String(st.histRange === v),
+        onclick: () => {
+          st.histRange = v;
+          renderDetail();
+        },
+      }, label)));
+    const block = h('div', { class: 'pd-hist' },
+      h('div', { class: 'pd-hist-head' },
+        h('span', { class: 'pd-k', text: '历史价格走势' }),
+        h('div', { class: 'pd-hist-tools' },
+          rangeSeg,
+          h('a', { class: 'pd-more-link', href: `#/history?${hist}` }, '完整记录 ', icon('external', 11)))),
+      plot);
+
+    const qs = new URLSearchParams({ region: model.region, category: model.category, keys: keys.join(',') }).toString();
+    const mine = ++detailSeq;
+    fetchHistCached(qs).then((res) => {
+      if (stopped || mine !== detailSeq) return;
+      const groups = res.groups || [];
+      const target = groups.find((g) => g.key === best.key)
+        || [...groups].sort((a, b) => b.sales.length - a.sales.length)[0];
+      if (!target) {
+        plot.replaceChildren(h('p', { class: 'muted', text: '暂无可绘制的历史记录。' }));
+        return;
+      }
+      const w = Math.max(250, detailEl.clientWidth - 32);
+      drawStepChart(plot, target, Date.now(), st.histRange, w, { compact: true });
+    }, () => {
+      if (stopped || mine !== detailSeq) return;
+      plot.replaceChildren(h('p', { class: 'muted', text: '读取历史走势失败。' }));
+    });
+    return block;
   }
 
   function detail(sel) {
@@ -778,6 +939,7 @@ export function mount(view, { meta, params, setParams }) {
     const best = (live.length ? live : xs).reduce((a, b) => (b.price < a.price ? b : a));
     const lo = Math.min(...xs.map((x) => x.low || x.price));
     const hi = Math.max(...xs.map((x) => x.high || x.price));
+    const totalSales = xs.reduce((n, x) => n + (x.sales || 0), 0);
     const ruleNames = uniq(xs.flatMap((x) => x.rules));
     const g = sel.group;
     const sub = [g.size && sizes().length > 1 ? fmtSize(g.size) : '', g.cores, xs.every((x) => x.nano) ? '纳米纹理' : ''].filter(Boolean).join(' · ');
@@ -791,8 +953,15 @@ export function mount(view, { meta, params, setParams }) {
         h('h2', { text: sel.title }),
         sub ? h('p', { class: 'muted', text: sub }) : null),
       h('div', { class: 'pd-price' },
-        h('b', { class: 'num', text: fmtPrice(best.price, model.symbol) }),
-        h('span', { class: 'muted', text: lo === hi ? '档案里从未调过价' : `档案最低 ${fmtPrice(lo, model.symbol)} · 最高 ${fmtPrice(hi, model.symbol)}` })),
+        h('div', { class: 'pd-price-row' },
+          h('b', { class: 'num', text: fmtPrice(best.price, model.symbol) }),
+          best.price === lo && totalSales > 0 ? h('span', { class: 'tag k-ok', text: '历史最低' }) : null),
+        h('span', {
+          class: 'muted',
+          text: (lo === hi ? '档案里从未调过价' : `档案最低 ${fmtPrice(lo, model.symbol)} · 最高 ${fmtPrice(hi, model.symbol)}`) +
+            (totalSales > 0 ? ` · 累计 ${totalSales} 次上架` : ''),
+        })),
+      inlineHistoryBlock(sel, best),
       h('div', { class: 'pd-vars' },
         h('div', { class: 'pd-k', text: `外观与版本 · ${xs.length} 个` }),
         xs.map((x) => variant(x))),
@@ -809,6 +978,8 @@ export function mount(view, { meta, params, setParams }) {
   function variant(x) {
     const hist = new URLSearchParams({ region: model.region, category: model.category, sel: x.key });
     if (model.model) hist.set('model', model.model);
+    if (x.chip) hist.set('chip', x.chip);
+    if (x.memory) hist.set('memory', x.memory);
     const on = x.items.length > 0;
     return h('div', { class: ['pd-var', !on && 'off'] },
       h('div', { class: 'pd-var-top' },

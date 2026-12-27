@@ -12,13 +12,15 @@ import (
 // -history 的命令行参数与 Web 控制台的筛选栏都落到这里,
 // 以免两处对「内存」「存储」各自拼出不同的维度键。
 type Query struct {
-	Regions    []string
-	Categories []string
-	Models     []string
-	Chips      []string
-	Memory     []string
-	Storage    []string
-	Colors     []string
+	Regions      []string
+	Categories   []string
+	Models       []string
+	Chips        []string
+	Memory       []string
+	Storage      []string
+	MinMemoryGB  int
+	MinStorageGB int
+	Colors       []string
 	// Title 是标题正则。
 	Title string
 	// NanoTexture 为 nil 表示不限。
@@ -28,12 +30,14 @@ type Query struct {
 // Filter 把查询编译成 Filter。查询复用规则引擎,理由见 Filter 的注释。
 func (q Query) Filter() (Filter, error) {
 	adhoc := filter.Rule{
-		Name:       "查询条件",
-		Regions:    q.Regions,
-		Categories: q.Categories,
-		Chips:      q.Chips,
-		TitleMatch: q.Title,
-		Dimensions: map[string][]string{},
+		Name:         "查询条件",
+		Regions:      q.Regions,
+		Categories:   q.Categories,
+		Chips:        q.Chips,
+		MinMemoryGB:  q.MinMemoryGB,
+		MinStorageGB: q.MinStorageGB,
+		TitleMatch:   q.Title,
+		Dimensions:   map[string][]string{},
 	}
 	// 维度键名是上游页面的原样拼写,见 -list-dims 的输出。
 	for key, vs := range map[string][]string{
