@@ -29,6 +29,8 @@ export function mount(view, { params }) {
   let data = null;
   let sel = 0;
   const drafts = new Map();
+  // bases 记录每份草稿开始编辑时的原规则指纹,重载文件后据此对齐新下标或丢弃冲突草稿。
+  const bases = new Map();
   let pv = null;
   let diff = null;
   let armedDelete = false;
@@ -62,13 +64,48 @@ export function mount(view, { params }) {
   const editable = () => data.writable && (sel === NEW || data.rules[sel]?.editable);
 
   function edit(fn, { redraw = true } = {}) {
+    const k = key();
+    if (sel !== NEW && !bases.has(k) && data.rules[sel]) {
+      bases.set(k, canon(data.rules[sel].rule));
+    }
     const d = clone(draft());
     fn(d);
-    drafts.set(key(), d);
+    drafts.set(k, d);
     armedDelete = false;
     if (redraw) renderEditor();
     renderList();
     refresh();
+  }
+
+  function reconcileDrafts() {
+    if (!bases.size) return;
+    const nextDrafts = new Map();
+    const nextBases = new Map();
+    if (drafts.has(NEW)) nextDrafts.set(NEW, drafts.get(NEW));
+    const current = data.rules.map((r) => canon(r.rule));
+    let dropped = false;
+    for (const [k, base] of bases) {
+      const idx = Number(k);
+      let target = -1;
+      if (current[idx] === base) {
+        target = idx;
+      } else {
+        const matches = current.reduce((acc, c, i) => (c === base ? [...acc, i] : acc), []);
+        if (matches.length === 1) target = matches[0];
+      }
+      if (target >= 0) {
+        nextDrafts.set(String(target), drafts.get(k));
+        nextBases.set(String(target), base);
+        if (sel === idx) sel = target;
+      } else {
+        dropped = true;
+      }
+    }
+    drafts.clear();
+    for (const [k, v] of nextDrafts) drafts.set(k, v);
+    bases.clear();
+    for (const [k, v] of nextBases) bases.set(k, v);
+    if (dropped) toast('部分未保存的规则在别处已被修改或删除,对应草稿已清除', { bad: true });
   }
 
   async function load({ keepSel = true } = {}) {
@@ -79,6 +116,7 @@ export function mount(view, { params }) {
       return;
     }
     navCount(data.rules.length);
+    reconcileDrafts();
     if (!keepSel || (sel !== NEW && sel >= data.rules.length)) sel = data.rules.length ? 0 : NEW;
     renderAll();
   }
@@ -458,6 +496,7 @@ export function mount(view, { params }) {
             class: 'btn lg', type: 'button', disabled: saving,
             onclick: () => {
               drafts.delete(key());
+              bases.delete(key());
               armedDelete = false;
               if (sel === NEW) sel = data.rules.length ? 0 : NEW;
               renderList();
@@ -481,9 +520,9 @@ export function mount(view, { params }) {
         method: 'POST', body: { op, index: sel === NEW ? 0 : sel, rule: d, hash: data.hash },
       });
       toast(op === 'delete' ? '已删除,从下一轮起生效' : '已保存,从下一轮起生效');
-      // 删除与新增会改变其余规则的序号,别处的草稿对不上号了,一并丢弃。
-      if (op === 'replace') drafts.delete(key());
-      else drafts.clear();
+      // 删除与新增会改变其余规则的序号;这里清掉已提交的那份,其余草稿由 load 里的 reconcileDrafts 按原指纹对齐。
+      drafts.delete(key());
+      bases.delete(key());
       armedDelete = false;
       if (op === 'append') sel = data.rules.length;
       if (op === 'delete') sel = Math.max(0, sel - 1);

@@ -692,23 +692,23 @@ button.mx-c:hover { background: var(--hover); }
 .trend .legend { padding-left: 56px; font-size: 12px; color: var(--ink-2); }
 .trend .sw { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
 .sw.s0 { background: var(--s0); } .sw.s1 { background: var(--s1); } .sw.s2 { background: var(--s2); }
-.plot .tl { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.plot .tl.s0 { stroke: var(--s0); } .plot .tl.s1 { stroke: var(--s1); } .plot .tl.s2 { stroke: var(--s2); }
-.plot .tp { stroke: var(--surface); stroke-width: 2; }
-.plot .tp.s0 { fill: var(--s0); } .plot .tp.s1 { fill: var(--s1); } .plot .tp.s2 { fill: var(--s2); }
-.plot text.end { fill: var(--ink-2); font-weight: 500; }
-.plot .cross { stroke: var(--ink-4); stroke-width: 1; }
-.plot .tip {
+.trend .plot .tl { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend .plot .tl.s0 { stroke: var(--s0); } .trend .plot .tl.s1 { stroke: var(--s1); } .trend .plot .tl.s2 { stroke: var(--s2); }
+.trend .plot .tp { stroke: var(--surface); stroke-width: 2; }
+.trend .plot .tp.s0 { fill: var(--s0); } .trend .plot .tp.s1 { fill: var(--s1); } .trend .plot .tp.s2 { fill: var(--s2); }
+.trend .plot text.end { fill: var(--ink-2); font-weight: 500; }
+.trend .plot .cross { stroke: var(--ink-4); stroke-width: 1; }
+.trend .plot .tip {
   position: absolute; pointer-events: none; min-width: 150px;
-  padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line);
+  padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
   box-shadow: 0 6px 20px rgba(0, 0, 0, .12); font-size: 12px; display: flex; flex-direction: column; gap: 4px;
+  white-space: normal; transform: none;
 }
-.plot .tip .row { display: grid; grid-template-columns: 14px auto 1fr auto; align-items: center; gap: 6px; }
-.plot .tip .num { text-align: right; }
+.trend .plot .tip .row { display: grid; grid-template-columns: 14px auto 1fr auto; align-items: center; gap: 6px; }
+.trend .plot .tip .num { font-size: 12px; text-align: right; }
 
 /* ---------- 提醒 ---------- */
 
-.btn.danger { border-color: var(--rust); background: var(--rust); color: #FFFFFF; }
 .linkish.danger { color: var(--rust); font-weight: 600; }
 .rk { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .rk-i { padding: 12px 16px; display: flex; flex-direction: column; gap: 2px; border-radius: 12px; }

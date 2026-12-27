@@ -103,8 +103,9 @@ export function mount(view, { meta }) {
       body.replaceChildren(...(shown.length ? shown.map(lineEl)
         : [emptyState(lines.length ? '没有匹配的日志' : '还没有日志', lines.length ? '换个级别或关键词试试。' : '')]));
     } else {
-      if (fresh.length && body.querySelector('.empty')) body.replaceChildren();
-      body.append(...fresh.filter(visible).map(lineEl));
+      const shown = fresh.filter(visible);
+      if (shown.length && body.querySelector('.empty')) body.replaceChildren();
+      body.append(...shown.map(lineEl));
       // 前端也只留和后端一样多的行,不然开着页面过几天,DOM 会一直长下去。
       while (body.childElementCount > lines.length) body.firstElementChild.remove();
     }

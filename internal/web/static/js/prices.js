@@ -394,7 +394,7 @@ export function mount(view, { meta, params, setParams }) {
       const add = () => {
         const v = normalizeChip(input.value);
         if (!v) {
-          toast('芯片要写成「M5」「M5 Pro」「M4 Max」这样', { bad: true });
+          toast('芯片要写成「M5」「M5 Pro」「A18 Pro」这样', { bad: true });
           return;
         }
         change((x) => { if (!x.chips.includes(v)) x.chips.push(v); });

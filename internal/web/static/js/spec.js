@@ -47,11 +47,11 @@ export function groupRank(category, model) {
   return GROUPS.length + Object.keys(CATEGORY_LABELS).indexOf(category) + 1;
 }
 
-// normalizeChip 把手输的芯片名整理成标题解析出的写法("m6 pro" → "M6 Pro")。
+// normalizeChip 把手输的芯片名整理成标题解析出的写法("m6 pro" → "M6 Pro"、"a19 pro" → "A19 Pro")。
 export function normalizeChip(raw) {
-  const m = /^\s*m\s*(\d+)\s*(pro|max|ultra)?\s*$/i.exec(raw || '');
+  const m = /^\s*([ma])\s*(\d{1,2})(?:[\s-]+(pro|max|ultra))?\s*$/i.exec(raw || '');
   if (!m) return '';
-  return `M${m[1]}${m[2] ? ' ' + m[2][0].toUpperCase() + m[2].slice(1).toLowerCase() : ''}`;
+  return `${m[1].toUpperCase()}${m[2]}${m[3] ? ' ' + m[3][0].toUpperCase() + m[3].slice(1).toLowerCase() : ''}`;
 }
 
 export function blankConds() {
