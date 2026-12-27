@@ -565,9 +565,9 @@ Models are listed on the left by product line (Mac laptops, Mac desktops, displa
   An empty cell means that combination has never appeared in the archive, so the available tiers are visible at a glance. Models without memory or storage (watches, displays) use the list.
 - **List**: one row per configuration, with its finishes merged into the row. Products without a finish dimension (watch bands, Mac mini Ethernet) differ only in the title,
   so each gets its own row, with the part of the title shared by the whole group trimmed off.
-- **Details**: the right-hand panel shows the lowest in-stock price over the last 90 days by default (the lowest price listed each day, one line per screen size, broken on days
-  with nothing in stock; it comes from the history archive and is hidden when the archive is off). Click a cell or row to list that configuration's finishes instead:
-  price, stock state, part numbers, store link and price-history link. The source has no official list price, so the trend can only compare refurbished prices with themselves.
+- **Details**: by default the right-hand panel plots the 90-day daily lowest in-stock price trend split by active filter & spec tier (memory tier, chip, or screen size; broken on days
+  with nothing in stock; backed by the history archive and hidden when the archive is off) with a link to compare on the Price History page. Click a cell or row to embed that
+  configuration's stepped price-history chart alongside its finishes: price, stock state, part numbers, store link and full price-history link. The source has no official list price, so the trend can only compare refurbished prices with themselves.
 - Configurations listed before but out of stock now are included by default ("含已下架"); switch to "只看在架" for in-stock only.
 - **"In stock" is not a quantity**: the data source has no stock counts, only whether a part number is listed right now.
 - Products without a model dimension are grouped under "未归类": viewable, but no alert can be set from them; the same goes for archive-only categories.
@@ -580,26 +580,26 @@ and how many are already covered by which existing alert.
 the configuration you want is often exactly the one that is out of stock, and here you can see whether it would trigger. Non-matching configurations are dimmed;
 groups with no match at all are collapsed and can be expanded.
 
-- Conditions: screen size, chip ("any of"; chips that have never been listed yet, such as `M6 Pro`, can be typed in), minimum memory and storage, minimum CPU / GPU cores,
+- Conditions: screen size, chip ("any of"; chips that have never been listed yet, such as `M6 Pro`, can be typed in), memory and storage (supporting both exact multi-select — including typing unseen tiers — and `≥` lower-bound modes), minimum CPU / GPU cores,
   and a price cap; other dimensions (year, finish, a watch's case size and material, …) live under "更多条件". Nothing selected means no constraint.
   Every option shows its current in-stock count.
-- Memory and storage are written as `min_memory_gb` / `min_storage_gb`, so higher tiers that appear later match too.
+- In multi-select mode, memory and storage are written into `dimensions` (exact match on chosen tiers such as `32GB / 36GB / 48GB` without pulling in pricier tiers); switching to `≥` writes `min_memory_gb` / `min_storage_gb` so higher tiers that appear later match too.
 - "只看在架" only affects browsing and is never written into the rule.
-- "提醒此配置或更高" in the details panel fills the conditions from that configuration: same chip, at least its core counts and capacities (this one or better).
+- The details panel provides both "提醒此配置" (exact chip, memory, and storage) and "或更高 (≥)" (capacity lower bounds) quick-fill actions.
 - "保存为提醒" in the alert bar appends the rule to the end of `rules:`; click "写入内容" to review the exact text first. **It takes effect from the next round, no restart needed**,
   and items already on sale are never announced as new listings because of a new rule. Only listings and price drops are pushed by default, see `notify.events`.
 - **The Alerts page** shows one row per rule: conditions, current in-stock hits and a check-up; expand a row to list the configurations it hits. The check-up flags values written
   in the rule that never appear among items on sale (not released yet, or a misspelt key or value), rules that are identical or differ only by title regex (candidates for merging),
-  and memory or storage listed value by value (higher tiers that appear later won't match).
-  Rules expressible with the conditions above open back on the Prices page via "编辑"; when the original rule lists memory or storage values one by one,
-  they are converted to "the smallest tier and above" with a note in the alert bar (this loosens the rule). Rules using a title regex, a minimum price and the like go to "高级编辑".
+  and exact-matched memory or storage tiers (higher tiers that appear later won't match unless switched to `≥`).
+  Rules expressible with the conditions above (including both enumerated and lower-bound memory/storage rules) open losslessly back on the Prices page via "编辑".
+  Rules using a title regex, a minimum price, or mixing both exact and lower-bound capacity constraints go to "高级编辑".
 - Differences a rule cannot express (title-only differences, nano-texture, a finish mislabelled upstream — the space black nano-texture 14-inch MacBook Pro is tagged `silver`)
   are left visible on the page; trust the configurations actually highlighted, and use a title regex in the advanced editor when you need a finer split.
 
 ### 5. Price History
 
-Filter by region and category, then narrow by model, chip, memory and storage (values within one field are OR, fields are AND — same as `-history`).
-Each configuration shows a stepped price line across its sales: shaded bands mark when it was on sale, the dashed line is the all-time low, and hovering reads out the price at any moment.
+Filter by region, category, and an inline cascading filter bar (model → chip → memory → storage): selecting a model narrows downstream chips, memory, and storage to tiers actually seen for that model, with both exact multi-select and `≥` lower-bound modes for memory (OR within one field, AND across fields — same as `-history`).
+The single-configuration view shows a stepped price line across its sales (shaded bands mark in-stock periods, the dashed line is the all-time low, hovering reads out any moment's price); switch to "多规格对比" at the top right to compare multiple memory or chip tiers on one shared chart and table.
 Filters live in the address bar, so refreshing or bookmarking returns to the same view.
 
 - Grouping and filtering share code with `-history`, so the web page and the terminal agree.
