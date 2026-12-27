@@ -226,7 +226,7 @@ func scopeStatus(sc app.ScopeInfo, inStock int, st *state.State, staleAfter time
 		out.Status, out.Label = "warn", "上一轮失败"
 	case st.EmptyStreak[sc.Key()] > 0:
 		out.Status = "warn"
-		out.Label = "空结果 " + strconv.Itoa(st.EmptyStreak[sc.Key()]) + "/3"
+		out.Label = fmt.Sprintf("空结果 %d/%d", st.EmptyStreak[sc.Key()], state.EmptyStreakThreshold)
 	case h.LastOK.IsZero():
 		out.Status, out.Label = "pending", "等待首轮"
 	default:

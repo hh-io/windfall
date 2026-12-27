@@ -87,8 +87,19 @@ func TestParsePriceCents(t *testing.T) {
 		{"999", 99900, false},
 		{"102800.00", 10280000, false}, // 日元这类零小数货币
 		{"1599.5", 159950, false},
+		{"0.01", 1, false},
 		{"", 0, true},
 		{"abc", 0, true},
+		{"0", 0, true},
+		{"0.00", 0, true},
+		{"0.005", 0, true},
+		{"-100", 0, true},
+		{"-10.50", 0, true},
+		{"-0.50", 0, true},
+		{"10.-5", 0, true},
+		{"+100", 0, true},
+		{"10.", 0, true},
+		{".50", 0, true},
 	}
 	for _, c := range cases {
 		got, err := parsePriceCents(c.in)

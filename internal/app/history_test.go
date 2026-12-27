@@ -192,3 +192,78 @@ func TestUnavailableArchiveScopeErrorPointsToHistoryConfig(t *testing.T) {
 		t.Errorf("普通分类的报错不应提 history,实际 %q", msg)
 	}
 }
+
+// 从配置里移出某个分类时:
+//  1. 状态库清除该范围的基线,但不往档案里伪造「此刻下架」(没有抓取过官网,真假未知);
+//  2. 日后把该分类重新加回配置时,首轮走冷启动静默(0 误报推送),并由 CloseStale
+//     将档案里停看期间已从官网消失的旧商品补记为近似下架。
+func TestRemovedScopePrunedSilentlyAndReconciledWhenReadded(t *testing.T) {
+	cn, err := apple.LookupRegion("CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	macScope := scope{region: cn, category: "mac"}
+	ipadScope := scope{region: cn, category: "ipad"}
+	ipadProd := func(pn string, cents int64) apple.Product {
+		p := prod(pn, cents)
+		p.Category = "ipad"
+		return p
+	}
+
+	t0 := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	st := state.New()
+	n := &stubNotifier{}
+	r := newTestRunner(t, n, st)
+	r.scopes = []scope{macScope, ipadScope}
+
+	// 首轮同时建立 CN/mac 与 CN/ipad 基线并写入档案。
+	if err := r.settle(context.Background(), []fetched{
+		{scope: macScope, grid: &apple.Grid{Products: []apple.Product{prod("M1", 100000)}}},
+		{scope: ipadScope, grid: &apple.Grid{Products: []apple.Product{ipadProd("OLD_IPAD", 50000)}}},
+	}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 用户从配置中删掉 ipad,只监控 mac。
+	r2 := newTestRunner(t, n, st)
+	r2.cfg.History.Path = r.cfg.History.Path
+	r2.scopes = []scope{macScope}
+	if err := r2.settle(context.Background(), []fetched{
+		{scope: macScope, grid: &apple.Grid{Products: []apple.Product{prod("M1", 100000)}}},
+	}, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if st.IsBootstrapped("CN", "ipad") || st.CountScope("CN", "ipad") != 0 {
+		t.Fatalf("移出配置后状态库应清除 CN/ipad 基线: %+v", st)
+	}
+	if countKind(readHistory(t, r2), "OLD_IPAD", history.KindDelisted) != 0 {
+		t.Fatal("未抓取 CN/ipad 时不该在档案里伪造下架记录")
+	}
+
+	// 几个月后把 ipad 重新加回配置:官网上 OLD_IPAD 早已卖完,换成了 NEW_IPAD。
+	r3 := newTestRunner(t, n, st)
+	r3.cfg.History.Path = r.cfg.History.Path
+	r3.scopes = []scope{macScope, ipadScope}
+	if err := r3.settle(context.Background(), []fetched{
+		{scope: macScope, grid: &apple.Grid{Products: []apple.Product{prod("M1", 100000)}}},
+		{scope: ipadScope, grid: &apple.Grid{Products: []apple.Product{ipadProd("NEW_IPAD", 60000)}}},
+	}, t0.Add(720*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n.calls != 0 {
+		t.Fatalf("重新加回的范围首轮必须冷启动静默,却推送了 %d 次", n.calls)
+	}
+	recs := readHistory(t, r3)
+	if countKind(recs, "NEW_IPAD", history.KindBaseline) != 1 || countKind(recs, "NEW_IPAD", history.KindListed) != 0 {
+		t.Fatalf("重新建档时已在架的 NEW_IPAD 应记为 baseline 而非 listed: %+v", recs)
+	}
+	var closed *history.Record
+	for i := range recs {
+		if recs[i].PartNumber == "OLD_IPAD" && recs[i].Kind == history.KindDelisted {
+			closed = &recs[i]
+		}
+	}
+	if closed == nil || !closed.Approx {
+		t.Fatalf("停看期间消失的 OLD_IPAD 应由对账补记为近似下架,实际: %+v", closed)
+	}
+}

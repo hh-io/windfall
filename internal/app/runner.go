@@ -317,6 +317,19 @@ func (r *Runner) reconcile(ctx context.Context, results []fetched, now time.Time
 	// Apply 会原地推进内存基线,推送失败后仅仅跳过落盘并不能让下一轮重新产生这批事件。
 	// 因此先留一份快照,推送没能全部送达时整体回滚。
 	snapshot := r.st.Clone()
+	diffBefore := snapshot
+	var pruned []string
+	if len(r.scopes) > 0 {
+		keep := r.configuredScopes()
+		pruned = r.st.PruneScopes(keep)
+		if len(pruned) > 0 {
+			// 已移出配置的范围并未抓取官网,无从得知上面的商品是否真的下架。
+			// 从比对前快照里一并摘掉,避免 history.Diff 把停看误记成集体下架;
+			// 日后若重新加回该范围,首次提交会走冷启动静默并由 CloseStale 与官网真实对账。
+			diffBefore = snapshot.Clone()
+			diffBefore.PruneScopes(keep)
+		}
+	}
 
 	var events []state.Event
 	baselined, baselinedItems := 0, 0
@@ -325,7 +338,7 @@ func (r *Runner) reconcile(ctx context.Context, results []fetched, now time.Time
 		// Apply 会自行判断该范围是否首次成功抓取,首次只落基线不产生事件。
 		fresh := !r.st.IsBootstrapped(region, category)
 		events = append(events, r.st.Apply(region, category, res.grid.Products, now)...)
-		// 以 Apply 之后的实际状态为准:抓到空列表时它会攒够 emptyStreakThreshold
+		// 以 Apply 之后的实际状态为准:抓到空列表时它会攒够 EmptyStreakThreshold
 		// 轮才真正建立基线,此前报「已建立基线」是假的。
 		if fresh && r.st.IsBootstrapped(region, category) {
 			baselined++
@@ -354,9 +367,12 @@ func (r *Runner) reconcile(ctx context.Context, results []fetched, now time.Time
 			// 连续回滚这么多轮,失败几乎不可能是暂时的。强制推进,
 			// 否则会无限重推同一批事件。丢掉的通知记进日志,让运维查得到。
 			r.log.Error("连续多轮未能送达,判定为永久性失败,放弃这批通知并推进基线",
-				"rounds", r.rollbacks, "dropped", len(events))
+				"rounds", r.rollbacks, "dropped", len(matched))
 			r.rollbacks = 0
-			r.recordHistory(snapshot, now)
+			if len(pruned) > 0 {
+				r.log.Info("已清理移出监控范围的旧基线", "scopes", pruned)
+			}
+			r.recordHistory(diffBefore, now)
 			return r.save()
 		}
 		// 有事件一条渠道都没送出去(例如 Bark 宕机)。回滚到本轮开始前的基线,
@@ -369,7 +385,10 @@ func (r *Runner) reconcile(ctx context.Context, results []fetched, now time.Time
 	}
 	r.rollbacks = 0
 	r.st.CountPushed(matched)
-	r.recordHistory(snapshot, now)
+	if len(pruned) > 0 {
+		r.log.Info("已清理移出监控范围的旧基线", "scopes", pruned)
+	}
+	r.recordHistory(diffBefore, now)
 	return r.save()
 }
 
@@ -416,6 +435,15 @@ func (r *Runner) archiveOnlyCategories() map[string]bool {
 		if sc.archiveOnly {
 			set[sc.category] = true
 		}
+	}
+	return set
+}
+
+// configuredScopes 返回当前配置的全部监控范围("region/category",含只归档范围)。
+func (r *Runner) configuredScopes() map[string]bool {
+	set := make(map[string]bool, len(r.scopes))
+	for _, sc := range r.scopes {
+		set[sc.String()] = true
 	}
 	return set
 }
@@ -513,14 +541,14 @@ func sameDay(a, b time.Time, loc *time.Location) bool {
 	return x.Year() == y.Year() && x.YearDay() == y.YearDay()
 }
 
-// staleAfter 是「该范围的数据多久没更新就算陈旧」。取三轮,与 emptyStreakThreshold
-// 同样的理由:单轮抓取失败多半是抖动,连续三轮没拿到才值得在日报里说。
+// staleAfter 是「该范围的数据多久没更新就算陈旧」。取 EmptyStreakThreshold 轮,
+// 同样的理由:单轮抓取失败多半是抖动,连续多轮没拿到才值得在日报里说。
 func (r *Runner) staleAfter() time.Duration {
 	iv := r.cfg.Interval.Std()
 	if iv <= 0 {
 		iv = 120 * time.Second
 	}
-	return 3 * iv
+	return state.EmptyStreakThreshold * iv
 }
 
 // maybeDailySummary 在到点且今天尚未汇总时发出日报。

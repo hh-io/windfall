@@ -1,6 +1,7 @@
 package state
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -11,9 +12,9 @@ import (
 // v2 起 bootstrapped 由全局布尔改为按 region/category 记录。
 const stateVersion = 2
 
-// emptyStreakThreshold 是「抓到空列表」需连续出现多少轮才认定该分类真的清空了。
+// EmptyStreakThreshold 是「抓到空列表」需连续出现多少轮才认定该分类真的清空了。
 // 单次空结果更可能是上游抖动或改版,据此判下架会一次性误报整个分类。
-const emptyStreakThreshold = 3
+const EmptyStreakThreshold = 3
 
 // Entry 是单件商品在状态库中的留存记录。保留 Title/Dimensions 是为了让
 // 「下架」事件也能走一遍完整的规则过滤——否则会推送一堆用户并不关心的机型。
@@ -119,6 +120,48 @@ func (s *State) IsBootstrapped(region, category string) bool {
 	return s.Bootstrapped[region+"/"+category]
 }
 
+// PruneScopes 移除不在 keep 中的范围及其商品、连续空计数与累计变动,返回被移除的范围列表。
+//
+// 用户从配置里删掉某个分类后,若把旧商品与 Bootstrapped 原样留在状态库里,
+// 几个月后再加回来时不会走冷启动静默,而是把停看期间上架的全部商品一次性当成新上架轰炸推送。
+func (s *State) PruneScopes(keep map[string]bool) []string {
+	removed := map[string]bool{}
+	for sc := range s.Bootstrapped {
+		if !keep[sc] {
+			removed[sc] = true
+			delete(s.Bootstrapped, sc)
+		}
+	}
+	for sc := range s.EmptyStreak {
+		if !keep[sc] {
+			removed[sc] = true
+			delete(s.EmptyStreak, sc)
+		}
+	}
+	for sc := range s.Counters {
+		if !keep[sc] {
+			removed[sc] = true
+			delete(s.Counters, sc)
+		}
+	}
+	for k, e := range s.Items {
+		sc := e.Region + "/" + e.Category
+		if !keep[sc] {
+			removed[sc] = true
+			delete(s.Items, k)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(removed))
+	for sc := range removed {
+		out = append(out, sc)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Apply 用一次**成功**抓取的结果更新状态并计算事件。
 // 调用方必须保证只在抓取成功时调用——抓取失败时调用会把整个分类误判为下架。
 //
@@ -131,7 +174,7 @@ func (s *State) Apply(region, category string, products []apple.Product, now tim
 	// 空结果先攒够连续次数再当真,避免一次抖动清空整个分类。
 	if len(products) == 0 {
 		s.EmptyStreak[scope]++
-		if s.EmptyStreak[scope] < emptyStreakThreshold {
+		if s.EmptyStreak[scope] < EmptyStreakThreshold {
 			return nil
 		}
 	} else {

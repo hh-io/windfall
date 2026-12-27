@@ -79,7 +79,7 @@ func TestDelistedRequiresSustainedEmpty(t *testing.T) {
 	s.Apply("CN", "mac", []apple.Product{prod("A/A", 100000), prod("B/A", 200000)}, now)
 
 	// 前两轮空结果视为上游抖动,不得判下架
-	for i := 1; i < emptyStreakThreshold; i++ {
+	for i := 1; i < EmptyStreakThreshold; i++ {
 		if evs := s.Apply("CN", "mac", nil, now); len(evs) != 0 {
 			t.Fatalf("第 %d 轮空结果不应产生事件,实际 %+v", i, evs)
 		}
@@ -362,5 +362,35 @@ func TestCountEventsSeparatesScopes(t *testing.T) {
 	s.ResetCounters(time.Now())
 	if got := s.ScopeCounter("CN", "mac"); got != (Counter{}) {
 		t.Errorf("ResetCounters 之后仍有残留: %+v", got)
+	}
+}
+
+func TestPruneScopesRemovesDroppedScopeAndResetsBootstrap(t *testing.T) {
+	now := time.Now()
+	s := New()
+	s.Apply("CN", "mac", []apple.Product{prod("M1", 100000)}, now)
+	ipad := prod("I1", 50000)
+	ipad.Category = "ipad"
+	s.Apply("CN", "ipad", []apple.Product{ipad}, now)
+	s.EmptyStreak["CN/ipad"] = 1
+	s.CountEvents([]Event{{Kind: EventListed, Product: ipad}})
+
+	pruned := s.PruneScopes(map[string]bool{"CN/mac": true})
+	if len(pruned) != 1 || pruned[0] != "CN/ipad" {
+		t.Fatalf("应报告移除 CN/ipad,实际 %v", pruned)
+	}
+	if s.IsBootstrapped("CN", "ipad") || s.CountScope("CN", "ipad") != 0 ||
+		s.EmptyStreak["CN/ipad"] != 0 || s.ScopeCounter("CN", "ipad") != (Counter{}) {
+		t.Fatalf("CN/ipad 的基线、商品与计数应全部清除: %+v", s)
+	}
+	if !s.IsBootstrapped("CN", "mac") || s.CountScope("CN", "mac") != 1 {
+		t.Fatalf("仍在监控范围内的 CN/mac 不应受影响: %+v", s)
+	}
+
+	// 日后把 CN/ipad 重新加回配置时,首轮必须重新静默建立基线,不得误报上架。
+	ipad2 := prod("I2", 60000)
+	ipad2.Category = "ipad"
+	if evs := s.Apply("CN", "ipad", []apple.Product{ipad2}, now); len(evs) != 0 {
+		t.Fatalf("重新加回的范围首轮应静默建基线,实际产生事件: %+v", evs)
 	}
 }

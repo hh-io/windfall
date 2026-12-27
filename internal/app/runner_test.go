@@ -168,7 +168,7 @@ func TestFailedDispatchSkipsSave(t *testing.T) {
 	}
 }
 
-// 抓到空列表时 Apply 要攒够 emptyStreakThreshold 轮才真正建立基线,
+// 抓到空列表时 Apply 要攒够 EmptyStreakThreshold 轮才真正建立基线,
 // 这期间不能报「已建立基线」——那是假的,而且每轮都会重复一次。
 func TestEmptyScopeDoesNotClaimBaseline(t *testing.T) {
 	st := state.New()

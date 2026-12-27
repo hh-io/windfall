@@ -116,18 +116,41 @@ func parsePriceCents(raw string) (int64, error) {
 		return 0, fmt.Errorf("价格为空")
 	}
 	whole, frac, hasFrac := strings.Cut(s, ".")
+	if !allDigits(whole) {
+		return 0, fmt.Errorf("解析整数位 %q: 非无符号整数", whole)
+	}
 	w, err := strconv.ParseInt(whole, 10, 64)
 	if err != nil {
 		return 0, fmt.Errorf("解析整数位 %q: %w", whole, err)
 	}
-	if !hasFrac {
-		return w * 100, nil
+	var f int64
+	if hasFrac {
+		if !allDigits(frac) {
+			return 0, fmt.Errorf("解析小数位 %q: 非无符号整数", frac)
+		}
+		// 只取两位小数,不足补零
+		frac = (frac + "00")[:2]
+		f, err = strconv.ParseInt(frac, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("解析小数位 %q: %w", frac, err)
+		}
 	}
-	// 只取两位小数,不足补零
-	frac = (frac + "00")[:2]
-	f, err := strconv.ParseInt(frac, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("解析小数位 %q: %w", frac, err)
+	cents := w*100 + f
+	// 上游偶发 "0.00" 脏数据时必须丢弃:放行会触发 100% 假降价并把历史最低价永久污染为 0。
+	if cents <= 0 {
+		return 0, fmt.Errorf("价格必须大于 0: %q", raw)
 	}
-	return w*100 + f, nil
+	return cents, nil
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

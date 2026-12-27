@@ -52,7 +52,7 @@
 1. **冷启动必须静默,且按 region/category 分别记录**。`State.Bootstrapped` 是 `map[string]bool`
    而非全局布尔,后者会在首轮部分失败、以及给运行中的实例新增地区时刷屏。
 2. **抓取失败绝不能触发下架**。任何 error / `ErrNoBootstrap` 都必须跳过该分类而不调用 `State.Apply`。
-   连续空结果要攒够 `emptyStreakThreshold` 轮才认定真空。
+   连续空结果要攒够 `EmptyStreakThreshold` 轮才认定真空。
 3. **首轮遇到不可用分类必须在写入任何状态前退出**。`RunOnce` 为此刻意分成
    「先抓全、再统一比对」两阶段,否则会留下只覆盖部分范围的残缺基线。
 4. **`-dry-run` 不得有任何副作用**,包括不写状态文件、不推进 `LastSummaryAt`、不清零计数器。
@@ -172,7 +172,7 @@
 |---|---|
 | 日志行格式 | `internal/web/logbuf.go` 按固定列宽从行首切出时间与级别(改了列宽,控制台日志页的级别筛选会静默失效,`TestLogBufferParsesConsoleLines` 会红);稳态体积估算(**每行约 40 字节、一年约 10MB**)出现在两版 README、`deploy/docker-compose.yml` 与 `deploy/io.github.hh-io.windfall.plist` 的注释里——这四处的读者都要就地看到这个数。曾经 README 写 25MB 而 compose 写 50MB,谁都不知道该信哪个 |
 | 参数、规则字段、地区/分类、行为约束 | `README.md`(英)与 `README.zh-CN.md`(中)内容对等、顶部互链。只改一版会留下一份静默过期的文档 |
-| 空结果阈值 `emptyStreakThreshold`(`internal/state/state.go`) | 控制台 `internal/web/status.go` 的「空结果 N/3」与 `static/js/overview.js` 抓取范围卡片底部的说明都写死了 3,两版 README 的运行状态说明也写着 n/3。改了阈值不会报错,只会让控制台显示错的分母 |
+| 空结果阈值 `EmptyStreakThreshold`(`internal/state/state.go`) | `runner.go` 与 `internal/web/status.go` 直接引用该常量;前端 `static/js/overview.js` 抓取范围卡片底部的说明与两版 README 的运行状态说明写着 3 / n/3。改了阈值不会报错,只会让说明文字过期 |
 | 口令限额 `loginBurst` / `loginRefill`(`internal/web/limiter.go`) | 两版 README「对外访问」一节写着「连错 10 次、每 30 秒恢复一次」;登录页的剩余秒数取自限额本身,不用改 |
 | 新增地区 | `internal/apple/regions.go` 加一行(启动校验会验证可用性);`.github/ISSUE_TEMPLATE/spec_parse.yml` 的地区下拉是**手抄清单**,漏了不报错,只会让新地区的用户提不了规格解析 issue;新语种要抓真实标题补进 `TestParseSpecNanoTexture`,纳米纹理的写法认不出来同样不报错;新货币还要补 `internal/apple/model.go` 的符号表,否则展示退化成 "XXX 999" |
 
