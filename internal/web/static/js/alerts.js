@@ -80,7 +80,7 @@ export function mount(view, { meta }) {
       if (spu.model) labels.set(spu.model, spu.label);
       if (!symbols.has(spu.region)) symbols.set(spu.region, spu.symbol);
     }
-    const legends = new Map([[K.model, '机型']]);
+    const legends = new Map([[K.model, '机型'], [K.memory, '内存'], [K.storage, '存储']]);
     for (const sc of rules.catalog) for (const d of sc.dims) if (d.legend && !legends.has(d.key)) legends.set(d.key, d.legend);
     return {
       modelLabel: (m) => labels.get(m) || m,
@@ -112,7 +112,7 @@ export function mount(view, { meta }) {
       if (near.length) warn.push(`与「${near.map(nameOf).join('」「')}」条件相同,只差标题正则,可以考虑合并`);
       for (const d of r.rule.dimensions || []) {
         if (d.key === K.memory || d.key === K.storage) {
-          info.push(`${d.key === K.memory ? '内存' : '存储'}是逐个列出的取值,以后出的更高档位不会命中;想要「及以上」请改用下限`);
+          info.push(`${d.key === K.memory ? '内存' : '存储'}精确匹配已选档位,未来新增更高容量不会命中;需要覆盖更高配可切到「≥ 下限」`);
         }
       }
       // 分组可以重叠:有命中但写错了某个取值的规则,既算「有在架命中」也算「需要留意」。

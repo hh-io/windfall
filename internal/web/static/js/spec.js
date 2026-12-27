@@ -54,20 +54,42 @@ export function normalizeChip(raw) {
   return `${m[1].toUpperCase()}${m[2]}${m[3] ? ' ' + m[3][0].toUpperCase() + m[3].slice(1).toLowerCase() : ''}`;
 }
 
+// normalizeCap 把手输的容量整理成上游维度取值写法("48" / "48 GB" → "48gb","2 TB" → "2tb")。
+export function normalizeCap(raw, { defaultUnit = 'gb' } = {}) {
+  const m = /^\s*(\d{1,4})\s*(gb|tb)?\s*$/i.exec(raw || '');
+  if (!m) return '';
+  const n = Number(m[1]);
+  if (!n || n <= 0) return '';
+  let unit = (m[2] || '').toLowerCase();
+  if (!unit) unit = defaultUnit === 'tb' && n <= 16 ? 'tb' : 'gb';
+  return `${n}${unit}`;
+}
+
 export function blankConds() {
-  return { sizes: [], chips: [], cpu: 0, gpu: 0, mem: 0, sto: 0, maxPrice: 0, dims: {} };
+  return {
+    sizes: [], chips: [], cpu: 0, gpu: 0,
+    memMode: 'exact', memVals: [], mem: 0,
+    stoMode: 'exact', stoVals: [], sto: 0,
+    maxPrice: 0, dims: {},
+  };
 }
 
 export function hasConds(c) {
-  return c.sizes.length || c.chips.length || c.cpu || c.gpu || c.mem || c.sto || c.maxPrice ||
-    Object.values(c.dims).some((v) => v.length);
+  const hasMem = c.memMode === 'min' ? c.mem > 0 : c.memVals.length > 0;
+  const hasSto = c.stoMode === 'min' ? c.sto > 0 : c.stoVals.length > 0;
+  return Boolean(c.sizes.length || c.chips.length || c.cpu || c.gpu || hasMem || hasSto || c.maxPrice ||
+    Object.values(c.dims).some((v) => v.length));
 }
 
 // toRule 把提醒条件写成规则。只监控一个地区时不写 regions:以后在配置里加地区,规则不必跟着改。
+// 内存与存储支持两种写盘方式:「多选」写成 dimensions 精确枚举,「≥ 下限」写成 min_*_gb,
+// 两者都由后端规则引擎原生支持,确保「看到的」与「会通知的」完全一致。
 // urgent 不是提醒条件,价格页不提供开关(在高级编辑里设),这里只负责编辑已有规则时原样带回去。
 export function toRule({ name, region, category, model, conds, multiRegion, urgent = false }) {
   const dims = [{ key: K.model, values: [model] }];
   if (conds.sizes.length) dims.push({ key: K.size, values: [...conds.sizes] });
+  if (conds.memMode !== 'min' && conds.memVals.length) dims.push({ key: K.memory, values: [...conds.memVals] });
+  if (conds.stoMode !== 'min' && conds.stoVals.length) dims.push({ key: K.storage, values: [...conds.stoVals] });
   for (const [k, vs] of Object.entries(conds.dims)) if (vs.length) dims.push({ key: k, values: [...vs] });
   return {
     name,
@@ -76,15 +98,16 @@ export function toRule({ name, region, category, model, conds, multiRegion, urge
     dimensions: dims,
     chips: [...conds.chips],
     min_cpu_cores: conds.cpu, min_gpu_cores: conds.gpu,
-    min_memory_gb: conds.mem, min_storage_gb: conds.sto,
+    min_memory_gb: conds.memMode === 'min' ? conds.mem : 0,
+    min_storage_gb: conds.stoMode === 'min' ? conds.sto : 0,
     title_match: '', min_price: 0, max_price: conds.maxPrice,
     urgent,
   };
 }
 
-// fromRule 尝试把一条规则读成提醒条件。读不了的(标题正则、价格下限、跨分类、没限定机型……)
-// 返回 reason,提醒页据此改走高级编辑。按取值枚举的内存 / 存储会换算成「最小那一档及以上」,
-// 这会放宽规则,所以在 notes 里写明,由用户在保存前看到。
+// fromRule 尝试把一条规则读成提醒条件。读不了的(标题正则、价格下限、跨分类、没限定机型、
+// 或同时混写了容量枚举与容量下限……)返回 reason,提醒页据此改走高级编辑。
+// 按取值枚举的内存 / 存储直接无损还原成多选模式,不再强行放宽成下限。
 // KNOWN 是 fromRule 读得懂的规则字段。规则引擎日后加了字段而这里没跟上时,用了新字段的规则
 // 会被交给高级编辑,而不是在价格页上保存时把那个条件悄悄丢掉。
 const KNOWN = new Set(['name', 'regions', 'categories', 'dimensions', 'chips', 'min_cpu_cores', 'min_gpu_cores',
@@ -110,20 +133,27 @@ export function fromRule(rule, regions) {
   conds.chips = [...(rule.chips || [])];
   conds.cpu = rule.min_cpu_cores || 0;
   conds.gpu = rule.min_gpu_cores || 0;
-  conds.mem = rule.min_memory_gb || 0;
-  conds.sto = rule.min_storage_gb || 0;
+  if (rule.min_memory_gb) {
+    conds.memMode = 'min';
+    conds.mem = rule.min_memory_gb;
+  }
+  if (rule.min_storage_gb) {
+    conds.stoMode = 'min';
+    conds.sto = rule.min_storage_gb;
+  }
   conds.maxPrice = rule.max_price || 0;
   for (const d of dims) {
     if (d.key === K.model) continue;
     if (d.key === K.size) {
       conds.sizes = [...d.values];
-    } else if (d.key === K.memory || d.key === K.storage) {
-      const gbs = d.values.map(gbOf);
-      if (gbs.some((g) => !g)) return fail(`${d.key} 里有认不出的容量`);
-      const lo = Math.min(...gbs);
-      const field = d.key === K.memory ? 'mem' : 'sto';
-      conds[field] = Math.max(conds[field], lo);
-      notes.push(`原规则的${d.key === K.memory ? '内存' : '存储'}是逐个列出的取值(${d.values.map(fmtCap).join('、')}),这里换成了「${fmtGB(lo)} 及以上」,以后出现的更高档位也会命中。`);
+    } else if (d.key === K.memory) {
+      if (rule.min_memory_gb) return fail('同时限定了内存枚举与内存下限');
+      conds.memMode = 'exact';
+      conds.memVals = d.values.map((v) => String(v).toLowerCase());
+    } else if (d.key === K.storage) {
+      if (rule.min_storage_gb) return fail('同时限定了存储枚举与存储下限');
+      conds.stoMode = 'exact';
+      conds.stoVals = d.values.map((v) => String(v).toLowerCase());
     } else {
       conds.dims[d.key] = [...d.values];
     }

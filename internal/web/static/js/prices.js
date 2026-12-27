@@ -7,7 +7,7 @@
 // 「只看在架」只影响浏览、不进规则:想要的配置往往正是现在没货的那个。
 import { api, h, icon, emptyState, toast, debounce, fmtPrice, fmtAmount, fmtCount, fmtAgo, navCount } from './lib.js';
 import {
-  K, useKeys, fmtCap, fmtSize, gbOf, fmtGB,
+  K, useKeys, fmtCap, fmtSize, gbOf, fmtGB, normalizeCap,
   groupLabel, groupRank, normalizeChip, blankConds, hasConds, toRule, fromRule, describe,
 } from './spec.js';
 import { trendChart } from './trend.js';
@@ -328,6 +328,8 @@ export function mount(view, { meta, params, setParams }) {
 
   function legendOf(key) {
     for (const spu of model.spus) for (const f of spu.facets) if (f.key === key && f.legend) return f.legend;
+    if (key === K.memory) return '内存';
+    if (key === K.storage) return '存储';
     return key;
   }
 
@@ -354,16 +356,87 @@ export function mount(view, { meta, params, setParams }) {
 
   const frow = (label, ...content) => h('div', { class: 'pf-row' }, h('span', { class: 'pf-lbl', text: label }), h('div', { class: 'pf-opts' }, content));
 
-  function capPills(field, values) {
-    const cur = st.conds[field];
-    const gbs = uniq(values.map(gbOf)).filter((v) => v > 0);
-    if (cur && !gbs.includes(cur)) gbs.push(cur);
-    gbs.sort((a, b) => a - b);
+  function switchCapMode(kind, mode, seenValues) {
+    const modeKey = kind === 'mem' ? 'memMode' : 'stoMode';
+    const valsKey = kind === 'mem' ? 'memVals' : 'stoVals';
+    const minKey = kind;
+    if (st.conds[modeKey] === mode) return;
+    change((c) => {
+      c[modeKey] = mode;
+      if (mode === 'min') {
+        // 多选切到下限:取已选里的最小容量作为起步,免得手上的条件突然归零。
+        const gbs = c[valsKey].map(gbOf).filter((g) => g > 0);
+        c[minKey] = gbs.length ? Math.min(...gbs) : 0;
+        c[valsKey] = [];
+      } else {
+        // 下限切回多选:把当前机型里符合该下限的档位勾选上,保持画面连续。
+        if (c[minKey] > 0) {
+          const matched = seenValues.filter((v) => gbOf(v) >= c[minKey]).sort(byGB);
+          c[valsKey] = matched.length ? matched : [fmtGB(c[minKey]).toLowerCase()];
+        }
+        c[minKey] = 0;
+      }
+    });
+  }
+
+  function capControls(kind, values) {
+    const modeKey = kind === 'mem' ? 'memMode' : 'stoMode';
+    const valsKey = kind === 'mem' ? 'memVals' : 'stoVals';
+    const skuProp = kind === 'mem' ? 'memory' : 'storage';
+    const mode = st.conds[modeKey] || 'exact';
+    const seen = uniq(values).sort(byGB);
+
+    const modeSwitch = h('div', { class: 'seg xs mode-seg', role: 'group', 'aria-label': `${kind === 'mem' ? '内存' : '存储'}筛选模式` },
+      [['exact', '多选', '精确勾选具体档位(写入 dimensions)'], ['min', '≥ 下限', '不低于所选档位,自动覆盖未来更大容量(写入 min_*_gb)']].map(([m, label, tip]) => h('button', {
+        type: 'button', 'aria-pressed': String(mode === m), title: tip,
+        onclick: () => switchCapMode(kind, m, seen),
+      }, label)));
+
+    if (mode === 'min') {
+      const cur = st.conds[kind];
+      const gbs = uniq(seen.map(gbOf)).filter((v) => v > 0);
+      if (cur && !gbs.includes(cur)) gbs.push(cur);
+      gbs.sort((a, b) => a - b);
+      return [
+        modeSwitch,
+        h('span', { class: 'pf-div', 'aria-hidden': 'true' }),
+        pill('不限', !cur, () => change((c) => { c[kind] = 0; })),
+        gbs.map((gb) => pill(`≥ ${fmtGB(gb)}`, cur === gb, () => change((c) => { c[kind] = cur === gb ? 0 : gb; }), {
+          ghost: !seen.some((v) => gbOf(v) === gb),
+          title: seen.some((v) => gbOf(v) === gb) ? `${fmtGB(gb)} 及以上` : '还没出现过',
+        })),
+      ];
+    }
+
+    const picked = st.conds[valsKey];
+    const all = uniq([...seen, ...picked]).sort(byGB);
+    const inputId = `pf-${kind}`;
+    const placeholder = kind === 'mem' ? '+ 如 48GB' : '+ 如 2TB';
+    const input = h('input', {
+      class: 'input sm cap-in', id: inputId, placeholder, autocomplete: 'off',
+      'aria-label': `添加还没出现过的${kind === 'mem' ? '内存' : '存储'}档位`,
+    });
+    const add = () => {
+      const v = normalizeCap(input.value, { defaultUnit: kind === 'mem' ? 'gb' : 'tb' });
+      if (!v) {
+        toast('容量要写成「32GB」「48GB」「1TB」这样', { bad: true });
+        return;
+      }
+      change((c) => { if (!c[valsKey].includes(v)) c[valsKey].push(v); });
+      document.getElementById(inputId)?.focus();
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+
     return [
-      pill('不限', !cur, () => change((c) => { c[field] = 0; })),
-      gbs.map((gb) => pill(fmtGB(gb), cur === gb, () => change((c) => { c[field] = gb; }), {
-        ghost: !values.some((v) => gbOf(v) === gb), title: values.some((v) => gbOf(v) === gb) ? `${fmtGB(gb)} 及以上` : '还没出现过',
+      modeSwitch,
+      h('span', { class: 'pf-div', 'aria-hidden': 'true' }),
+      pill('不限', !picked.length, () => change((c) => { c[valsKey] = []; })),
+      all.map((v) => pill(fmtCap(v), picked.includes(v), () => change((c) => toggle(c[valsKey], v)), {
+        count: seen.includes(v) ? countBy((x) => x[skuProp] === v) : undefined,
+        ghost: !seen.includes(v),
+        title: seen.includes(v) ? '多选为「任一即可」,可精准对比目标档位' : '还没出现过,上架后按容量维度精确匹配',
       })),
+      input,
     ];
   }
 
@@ -434,8 +507,8 @@ export function mount(view, { meta, params, setParams }) {
 
     const mems = uniq(skus.map((x) => x.memory));
     const stos = uniq(skus.map((x) => x.storage));
-    if (mems.length || c.mem) rows.push(frow('内存 ≥', capPills('mem', mems)));
-    if (stos.length || c.sto) rows.push(frow('存储 ≥', capPills('sto', stos)));
+    if (mems.length || c.mem || c.memVals.length) rows.push(frow('内存', capControls('mem', mems)));
+    if (stos.length || c.sto || c.stoVals.length) rows.push(frow('存储', capControls('sto', stos)));
 
     const cpus = uniq(skus.map((x) => x.cpu_cores)).filter((n) => n > 0);
     const gpus = uniq(skus.map((x) => x.gpu_cores)).filter((n) => n > 0);
@@ -724,8 +797,12 @@ export function mount(view, { meta, params, setParams }) {
         h('div', { class: 'pd-k', text: `外观与版本 · ${xs.length} 个` }),
         xs.map((x) => variant(x))),
       canAlert ? h('div', { class: 'pd-acts' },
-        h('button', { class: 'btn primary', type: 'button', onclick: () => fillFrom(best) }, '提醒此配置或更高'),
-        h('span', { class: 'hint', text: '填好筛选条件:同款芯片,核心数与容量不低于它。确认后在底部提醒条里创建。' })) : null,
+        h('div', { class: 'pd-act-row' },
+          h('button', { class: 'btn primary', type: 'button', onclick: () => fillFrom(best, 'exact') }, '提醒此配置'),
+          (best.memory || best.storage)
+            ? h('button', { class: 'btn', type: 'button', onclick: () => fillFrom(best, 'min') }, '或更高 (≥)')
+            : null),
+        h('span', { class: 'hint', text: '填好筛选条件并在底部提醒条确认创建:「提醒此配置」精确锁定当前内存与存储,「或更高」按容量下限匹配。' })) : null,
     ];
   }
 
@@ -747,21 +824,30 @@ export function mount(view, { meta, params, setParams }) {
       x.dims[K.color] ? h('div', { class: 'pd-title', text: x.title }) : null);
   }
 
-  // fillFrom 按一个配置填条件:芯片取同一颗,核心数与容量取「不低于它」——要这台或更好的,
-  // 比恰好这一台更接近「有货通知我」的本意。
-  function fillFrom(sku) {
+  // fillFrom 按一个配置填条件:mode='exact' 精确锁定该配置的内存/存储,
+  // mode='min' 设为不低于该档位(适合「这台或更好都可以」的监控)。
+  function fillFrom(sku, mode = 'exact') {
     const c = blankConds();
     if (sizes().length > 1 && sku.size) c.sizes = [sku.size];
     if (sku.chip) c.chips = [sku.chip];
     c.cpu = sku.cpu_cores || 0;
     c.gpu = sku.gpu_cores || 0;
-    c.mem = gbOf(sku.memory);
-    c.sto = gbOf(sku.storage);
+    if (mode === 'min') {
+      c.memMode = 'min';
+      c.mem = gbOf(sku.memory);
+      c.stoMode = 'min';
+      c.sto = gbOf(sku.storage);
+    } else {
+      c.memMode = 'exact';
+      c.memVals = sku.memory ? [sku.memory] : [];
+      c.stoMode = 'exact';
+      c.stoVals = sku.storage ? [sku.storage] : [];
+    }
     if (!sku.chip && !sku.memory && !sku.storage) {
       for (const [k, v] of Object.entries(sku.dims)) if (!structured(k) && v) c.dims[k] = [v];
     }
     change((x) => Object.assign(x, c));
-    toast('已按这个配置填好条件,在底部提醒条里确认创建');
+    toast(mode === 'min' ? '已按此配置或更高填好条件,在底部提醒条里确认创建' : '已按此配置精确填好条件,在底部提醒条里确认创建');
   }
 
   // ---------- 提醒条 ----------
@@ -771,8 +857,10 @@ export function mount(view, { meta, params, setParams }) {
     const parts = [(c.sizes.length ? c.sizes.map(fmtSize).join('/') + ' ' : '') + model.label];
     if (c.chips.length) parts.push(c.chips.join('/'));
     if (c.cpu) parts.push(`${c.cpu} 核起`);
-    if (c.mem) parts.push(`${fmtGB(c.mem)}+ 内存`);
-    if (c.sto) parts.push(`${fmtGB(c.sto)}+ 存储`);
+    if (c.memMode === 'min' && c.mem) parts.push(`${fmtGB(c.mem)}+ 内存`);
+    else if (c.memMode !== 'min' && c.memVals.length) parts.push(`${c.memVals.map(fmtCap).join('/')} 内存`);
+    if (c.stoMode === 'min' && c.sto) parts.push(`${fmtGB(c.sto)}+ 存储`);
+    else if (c.stoMode !== 'min' && c.stoVals.length) parts.push(`${c.stoVals.map(fmtCap).join('/')} 存储`);
     for (const vs of Object.values(c.dims)) if (vs.length) parts.push(vs.map(fmtCap).join('/'));
     if (c.maxPrice) parts.push(`≤${c.maxPrice}`);
     return parts.join(' · ');
