@@ -269,9 +269,11 @@ export function mount(view, { meta, params, setParams }) {
   }
 
   let resizeObs = null;
+  let drawFrame = 0;
 
   function renderDetail() {
     resizeObs?.disconnect();
+    cancelAnimationFrame(drawFrame);
     const g = data?.groups.find((x) => x.key === st.sel);
     if (!g) {
       detailEl.replaceChildren(emptyState('选一个配置', '左侧列表里的每一行是同一配置的全部售卖。'));
@@ -357,7 +359,9 @@ export function mount(view, { meta, params, setParams }) {
       const w = plot.clientWidth;
       if (w && Math.abs(w - lastWidth) > 4) {
         lastWidth = w;
-        drawChart(plot, g, now, st.range, w);
+        // 在 rAF 里插入 SVG,避免 ResizeObserver 回调同步触发布局回流引起浏览器循环告警。
+        cancelAnimationFrame(drawFrame);
+        drawFrame = requestAnimationFrame(() => drawChart(plot, g, now, st.range, w));
       }
     });
     resizeObs.observe(plot);
@@ -397,6 +401,7 @@ export function mount(view, { meta, params, setParams }) {
     view.classList.remove('detail-open');
     ctrl?.abort();
     resizeObs?.disconnect();
+    cancelAnimationFrame(drawFrame);
     closePop?.();
   };
 }

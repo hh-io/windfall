@@ -278,9 +278,32 @@ export function mount(view, { meta, params, setParams }) {
         h('p', { class: 'muted' }, `配置 ${skus.length} 个 · 在架 ${model.inStock} 件`,
           lows.length ? [' · 最低 ', h('b', { class: 'num', text: fmtPrice(Math.min(...lows), model.symbol) })] : ' · 当前没有在架的')),
       h('div', { class: 'pf-tools' },
-        caps() ? seg('视图', [['matrix', '矩阵'], ['list', '列表']], st.view, (v) => { st.view = v; st.sel = ''; renderAll(false); }) : null,
+        caps() ? seg('视图', [['matrix', '矩阵'], ['list', '列表']], st.view, (v) => switchView(v)) : null,
         seg('显示范围', [['all', '含已下架'], ['on', '只看在架']], st.stock, (v) => { st.stock = v; renderAll(false); },
           (v) => v === 'all' && !data.history_enabled)));
+  }
+
+  // 切换矩阵/列表视图时尽量保留当前选中的配置,不让右侧详情白白重置。
+  function switchView(v) {
+    if (st.view === v) return;
+    const prevKeys = new Set((selMap.get(st.sel)?.skus || []).map((x) => x.key));
+    st.view = v;
+    renderBody();
+    if (prevKeys.size) {
+      let next = '';
+      for (const [k, entry] of selMap) {
+        if (entry.skus.some((x) => prevKeys.has(x.key))) {
+          next = k;
+          break;
+        }
+      }
+      st.sel = next;
+      if (next) renderBody();
+    } else {
+      st.sel = '';
+    }
+    renderDetail();
+    syncURL();
   }
 
   function blocked() {
@@ -543,9 +566,13 @@ export function mount(view, { meta, params, setParams }) {
     const stos = uniq(g.skus.map((x) => x.storage)).sort(byGB);
     if (g.skus.some((x) => !x.memory)) mems.push('');
     if (g.skus.some((x) => !x.storage)) stos.push('');
-    const cells = [h('div', { class: 'mx-h', text: '内存' }), stos.map((v) => h('div', { class: 'mx-h', text: fmtCap(v) || '未知' }))];
+    const unknownTip = '上游列表页未给出该规格维度;内存缺失时开启 http.fill_missing_memory 可对新上架商品自动补齐';
+    const cells = [
+      h('div', { class: 'mx-h', text: '内存' }),
+      stos.map((v) => h('div', { class: 'mx-h', text: fmtCap(v) || '未知', title: v ? '' : unknownTip })),
+    ];
     for (const mem of mems) {
-      cells.push(h('div', { class: 'mx-m num', text: fmtCap(mem) || '未知' }));
+      cells.push(h('div', { class: 'mx-m num', text: fmtCap(mem) || '未知', title: mem ? '' : unknownTip }));
       for (const sto of stos) {
         const xs = g.skus.filter((x) => x.memory === mem && x.storage === sto);
         if (!xs.length) {

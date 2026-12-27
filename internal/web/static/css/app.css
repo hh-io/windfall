@@ -115,8 +115,9 @@ button { cursor: pointer; }
 
 .shell { display: flex; flex-direction: column; min-height: 100vh; }
 
-/* 顶栏取代了原来的左侧栏:价格页自己有一列机型,两列都放左边会吃掉一半横向空间。 */
-.top {
+/* 顶栏取代了原来的左侧栏:价格页自己有一列机型,两列都放左边会吃掉一半横向空间。
+   限定为 header.top,避免污染 .grp .top / .rule .top / .rounds .top 等局部标题行。 */
+header.top {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
   min-height: 52px; padding: 0 20px;
@@ -190,7 +191,11 @@ button { cursor: pointer; }
   border: 1px solid var(--line-strong); border-radius: 10px;
   background: var(--surface); font-size: 14px; color: var(--ink);
 }
-.select { appearance: none; padding-right: 32px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23676973' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 10px center; }
+.select {
+  -webkit-appearance: none; appearance: none; padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238E8E93' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center;
+}
 .input::placeholder { color: var(--ink-4); }
 
 .btn {
@@ -265,7 +270,7 @@ button { cursor: pointer; }
 
 .filters {
   display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap;
-  padding: 18px 20px; position: relative;
+  padding: 18px 20px; position: relative; z-index: 15;
 }
 .filters .spec { display: flex; gap: 8px; align-items: center; min-height: 40px; flex-wrap: wrap; }
 .filters .push { margin-left: auto; }
@@ -509,7 +514,7 @@ button { cursor: pointer; }
 
 /* ---------- 价格 ---------- */
 
-.prices { display: grid; grid-template-columns: 196px minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.prices { display: grid; grid-template-columns: 196px minmax(0, 1fr) 340px; gap: 16px; align-items: start; min-width: 0; }
 
 .models { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 68px; max-height: calc(100vh - 84px); overflow: auto; }
 .rail-sum { display: flex; justify-content: space-between; padding: 0 8px 6px; font-size: 12px; color: var(--ink-3); }
@@ -580,8 +585,8 @@ button { cursor: pointer; }
 .mx-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--ink-3); }
 .mx-legend > span { display: inline-flex; align-items: center; gap: 4px; }
 .mx-legend .b { color: var(--blue); }
-.mx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; align-items: start; }
-.mx-card { overflow: hidden; border-radius: 12px; }
+.mx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 12px; align-items: start; min-width: 0; }
+.mx-card { overflow-x: auto; border-radius: 12px; min-width: 0; }
 .mx-card.miss { opacity: .6; }
 .mx-title { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); font-size: 13px; }
 .mx-title b { font-size: 14px; }
@@ -676,7 +681,7 @@ button.mx-c:hover { background: var(--hover); }
 .ab-sum { font-size: 12px; color: var(--on-ink-2); }
 .ab-sum .bad { color: var(--rust-bg); }
 .ab-why { margin: 0; font-size: 13px; color: var(--on-ink-2); }
-.ab-name { width: 200px; background: transparent; color: var(--on-ink); border-color: color-mix(in srgb, var(--on-ink) 30%, transparent); }
+.ab-name { flex: 0 1 240px; min-width: 160px; max-width: 100%; background: transparent; color: var(--on-ink); border-color: color-mix(in srgb, var(--on-ink) 30%, transparent); }
 .ab-name::placeholder { color: var(--on-ink-2); opacity: .7; }
 .ab-btns { display: flex; align-items: center; gap: 8px; }
 .ab-btns .linkish { color: var(--on-ink-2); }
@@ -749,16 +754,22 @@ button.mx-c:hover { background: var(--hover); }
 
 /* ---------- 窄屏 ---------- */
 
+/* 1280px(13/14 英寸 MacBook 默认缩放宽度)仍保留三栏,收紧左右栏宽与外边距,
+   避免点选矩阵格后右侧详情或高级编辑的漏斗掉到首屏之外。 */
 @media (max-width: 1320px) {
-  .prices { grid-template-columns: 190px minmax(0, 1fr); }
-  .pdetail { grid-column: 2; position: static; max-height: none; }
+  .main { padding: 24px 20px 44px; }
+  .prices { grid-template-columns: 176px minmax(0, 1fr) 308px; gap: 12px; }
+  .rule-list { width: 236px; }
+  .preview { width: 288px; }
 }
 
-@media (max-width: 1180px) {
-  .main { padding: 32px 28px 48px; }
+@media (max-width: 1120px) {
+  .prices { grid-template-columns: 184px minmax(0, 1fr); }
+  .pdetail { grid-column: 2; position: static; max-height: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rules-grid { flex-wrap: wrap; }
-  .editor { flex-basis: calc(100% - 296px); }
+  .rule-list { width: 256px; }
+  .editor { flex-basis: calc(100% - 272px); }
   .preview { width: 100%; flex-direction: row; align-items: flex-start; }
   .preview > * { flex: 1 1 0; min-width: 0; }
   .more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -773,15 +784,17 @@ button.mx-c:hover { background: var(--hover); }
 }
 
 @media (max-width: 900px) {
-  .prices { grid-template-columns: 1fr; }
-  .pdetail { grid-column: auto; }
-  .models { position: static; flex-direction: row; overflow-x: auto; max-height: none; gap: 6px; padding-bottom: 4px; }
+  .prices { grid-template-columns: minmax(0, 1fr); }
+  .pdetail { grid-column: auto; min-width: 0; }
+  .models { position: static; flex-direction: row; overflow-x: auto; max-height: none; gap: 6px; padding-bottom: 4px; max-width: 100%; }
   .mgroup, .rail-sum { display: none; }
   .mitem { width: auto; flex: 0 0 auto; }
-  .mx-grid { grid-template-columns: 1fr; }
-  .ab-name { width: 100%; }
+  .pf-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .mx-grid { grid-template-columns: minmax(0, 1fr); }
+  .ab-main { flex-basis: 100%; }
+  .ab-name { width: 100%; flex: 1 1 100%; }
   .rk { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .top { gap: 12px; padding: 0 16px; }
+  header.top { gap: 12px; padding: 0 16px; }
   .brand span, .top-status { display: none; }
   .nav { margin-left: auto; }
   .nav a { padding: 0 8px; }
