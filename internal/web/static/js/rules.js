@@ -71,6 +71,10 @@ export function mount(view, { params }) {
     const d = clone(draft());
     fn(d);
     drafts.set(k, d);
+    if (sel !== NEW && !isDirty(k)) {
+      drafts.delete(k);
+      bases.delete(k);
+    }
     armedDelete = false;
     if (redraw) renderEditor();
     renderList();

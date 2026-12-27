@@ -702,7 +702,7 @@ button.mx-c:hover { background: var(--hover); }
   position: absolute; pointer-events: none; min-width: 150px;
   padding: 8px 10px; border-radius: 10px; background: var(--surface); color: var(--ink); border: 1px solid var(--line);
   box-shadow: 0 6px 20px rgba(0, 0, 0, .12); font-size: 12px; display: flex; flex-direction: column; gap: 4px;
-  white-space: normal; transform: none;
+  transform: none;
 }
 .trend .plot .tip .row { display: grid; grid-template-columns: 14px auto 1fr auto; align-items: center; gap: 6px; }
 .trend .plot .tip .num { font-size: 12px; text-align: right; }
