@@ -238,8 +238,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		if keySet != nil && !keySet[g.Key] {
 			continue
 		}
-		gj := toGroupJSON(g)
-		if (status == "on" && !gj.OnSale) || (status == "off" && gj.OnSale) {
+		onSale := g.Latest().DelistedAt.IsZero()
+		if (status == "on" && !onSale) || (status == "off" && onSale) {
 			continue
 		}
 		if text != "" && !groupContains(g, text) {
@@ -249,12 +249,16 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 			resp.Truncated = true
 			break
 		}
-		resp.Groups = append(resp.Groups, gj)
+		resp.Groups = append(resp.Groups, toGroupJSON(g))
 	}
 
-	// 按 keys 精确取单配置历史(价格页内嵌走势图)时不需要级联候选表,省掉无谓遍历。
+	// 按 keys 精确取配置历史(价格页内嵌走势图)时不需要级联候选表,省掉无谓遍历。
 	if keySet == nil {
-		opts, err := collectCascadingOptions(sales, scoped, query, category)
+		var baseGroups []history.Group
+		if !hasSpecFilter(query) {
+			baseGroups = groups
+		}
+		opts, err := collectCascadingOptions(sales, baseGroups, scoped, query, category)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -315,28 +319,51 @@ func groupContains(g history.Group, text string) bool {
 	return false
 }
 
+func hasSpecFilter(q history.Query) bool {
+	return len(q.Models) > 0 || len(q.Chips) > 0 || len(q.Memory) > 0 || len(q.Storage) > 0 ||
+		q.MinMemoryGB > 0 || q.MinStorageGB > 0 || q.NanoTexture != nil
+}
+
+func flattenSales(groups []history.Group) []history.Sale {
+	n := 0
+	for _, g := range groups {
+		n += len(g.Sales)
+	}
+	out := make([]history.Sale, 0, n)
+	for _, g := range groups {
+		out = append(out, g.Sales...)
+	}
+	return out
+}
+
 // collectCascadingOptions 按「机型 → 芯片 → 内存 → 存储」的层级做级联分面计数:
 // 每一层只受上级条件约束、不受同层自身约束,这样选中 Mac Studio 后芯片与内存只剩
 // Mac Studio 真实拥有的档位,同时仍可在同层内多选芯片或多选内存档位。
-func collectCascadingOptions(sales []history.Sale, scoped, query history.Query, category string) (historyOptions, error) {
-	selectFor := func(q history.Query) ([]history.Group, error) {
+// 下级直接在上一级已收窄的售卖子集上调用 history.Select,避免重复扫描全量档案。
+func collectCascadingOptions(sales []history.Sale, baseGroups []history.Group, scoped, query history.Query, fallbackCat string) (historyOptions, error) {
+	selectFor := func(in []history.Sale, q history.Query) ([]history.Group, error) {
 		f, err := q.Filter()
 		if err != nil {
 			return nil, err
 		}
-		gs, _ := history.Select(sales, f)
+		gs, _ := history.Select(in, f)
 		return gs, nil
 	}
 
-	allGroups, err := selectFor(scoped)
-	if err != nil {
-		return emptyOptions(), err
+	allGroups := baseGroups
+	if allGroups == nil {
+		var err error
+		allGroups, err = selectFor(sales, scoped)
+		if err != nil {
+			return emptyOptions(), err
+		}
 	}
 	chipGroups := allGroups
 	if len(query.Models) > 0 {
 		q := scoped
 		q.Models = query.Models
-		if chipGroups, err = selectFor(q); err != nil {
+		var err error
+		if chipGroups, err = selectFor(flattenSales(allGroups), q); err != nil {
 			return emptyOptions(), err
 		}
 	}
@@ -345,7 +372,8 @@ func collectCascadingOptions(sales []history.Sale, scoped, query history.Query, 
 		q := scoped
 		q.Models = query.Models
 		q.Chips = query.Chips
-		if memGroups, err = selectFor(q); err != nil {
+		var err error
+		if memGroups, err = selectFor(flattenSales(chipGroups), q); err != nil {
 			return emptyOptions(), err
 		}
 	}
@@ -356,15 +384,22 @@ func collectCascadingOptions(sales []history.Sale, scoped, query history.Query, 
 		q.Chips = query.Chips
 		q.Memory = query.Memory
 		q.MinMemoryGB = query.MinMemoryGB
-		if stoGroups, err = selectFor(q); err != nil {
+		var err error
+		if stoGroups, err = selectFor(flattenSales(memGroups), q); err != nil {
 			return emptyOptions(), err
 		}
 	}
 
 	// 按配置计数而不是按售卖次数:筛选项旁边的数字对应的是列表里会出现几行。
-	models, chips, memory, storage := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	models, modelCat := map[string]int{}, map[string]string{}
+	chips, memory, storage := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, g := range allGroups {
-		bump(models, g.Latest().Dimensions[history.ModelDimension])
+		latest := g.Latest()
+		m := latest.Dimensions[history.ModelDimension]
+		bump(models, m)
+		if m != "" && modelCat[m] == "" {
+			modelCat[m] = latest.Category
+		}
 	}
 	for _, g := range chipGroups {
 		bump(chips, filter.ParseSpec(g.Latest().Title).Chip)
@@ -376,21 +411,28 @@ func collectCascadingOptions(sales []history.Sale, scoped, query history.Query, 
 		bump(storage, g.Latest().Dimensions[apple.CapacityDimension])
 	}
 
+	catOf := func(m string) string {
+		if c := modelCat[m]; c != "" {
+			return c
+		}
+		return fallbackCat
+	}
 	modelOpts := make([]optionJSON, 0, len(models))
 	for v, n := range models {
 		modelOpts = append(modelOpts, optionJSON{
 			Value: v,
-			Label: catalog.SPU{Category: category, Model: v}.Label(),
+			Label: catalog.SPU{Category: catOf(v), Model: v}.Label(),
 			Count: n,
 		})
 	}
 	sort.Slice(modelOpts, func(i, j int) bool {
-		ra := catalog.SPU{Category: category, Model: modelOpts[i].Value}.Rank()
-		rb := catalog.SPU{Category: category, Model: modelOpts[j].Value}.Rank()
+		va, vb := modelOpts[i].Value, modelOpts[j].Value
+		ra := catalog.SPU{Category: catOf(va), Model: va}.Rank()
+		rb := catalog.SPU{Category: catOf(vb), Model: vb}.Rank()
 		if ra != rb {
 			return ra < rb
 		}
-		return naturalLess(modelOpts[i].Value, modelOpts[j].Value)
+		return naturalLess(va, vb)
 	})
 
 	chipOpts := sortedOptions(chips)

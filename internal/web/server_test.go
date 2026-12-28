@@ -255,10 +255,30 @@ func TestHistoryAPI(t *testing.T) {
 	if len(resp.Groups) != 1 || resp.Groups[0].Memory != "48gb" {
 		t.Errorf("min_memory_gb=32 应只命中 48gb,得到 %+v", resp.Groups)
 	}
+	if len(resp.Options.Storage) != 1 || resp.Options.Storage[0].Value != "1tb" {
+		t.Errorf("min_memory_gb=32 后存储候选应级联收窄为 1tb,得到 %+v", resp.Options.Storage)
+	}
+	decode("/api/history?region=CN&category=mac&min_storage_gb=1024")
+	if len(resp.Groups) != 2 {
+		t.Errorf("min_storage_gb=1024 应命中两个 1tb 配置,得到 %+v", resp.Groups)
+	}
 	targetKey := resp.Groups[0].Key
 	decode("/api/history?region=CN&category=mac&keys=" + targetKey)
 	if len(resp.Groups) != 1 || resp.Groups[0].Key != targetKey {
 		t.Errorf("按 keys 查询应精确返回目标配置,得到 %+v", resp.Groups)
+	}
+	if len(resp.Options.Models) != 0 {
+		t.Errorf("按 keys 查询应跳过级联分面计算,得到 %+v", resp.Options)
+	}
+	for _, badTarget := range []string{
+		"/api/history?region=CN&category=mac&min_memory_gb=-1",
+		"/api/history?region=CN&category=mac&min_memory_gb=abc",
+		"/api/history?region=CN&category=mac&min_storage_gb=-5",
+		"/api/history?region=CN&category=mac&min_storage_gb=1tb",
+	} {
+		if code := get(t, s, badTarget).Code; code != http.StatusBadRequest {
+			t.Errorf("%s 应返回 400,得到 %d", badTarget, code)
+		}
 	}
 
 	decode("/api/history?region=CN&category=mac&status=off")

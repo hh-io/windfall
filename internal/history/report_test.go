@@ -124,3 +124,22 @@ func TestReportApproximateDelisting(t *testing.T) {
 		t.Errorf("两头都近似时在架时长应为未知:\n%s", out)
 	}
 }
+
+func TestQueryCapacityBounds(t *testing.T) {
+	sales := []Sale{
+		sale("P48", proStd, 1999900, map[string]string{"tsMemorySize": "48gb", "dimensionCapacity": "1tb"}, t0, time.Time{}),
+		sale("P32", proStd, 1599900, map[string]string{"tsMemorySize": "32gb", "dimensionCapacity": "512gb"}, t0, time.Time{}),
+		sale("P_NOMEM", proStd, 2199900, map[string]string{"dimensionCapacity": "1tb"}, t0, time.Time{}),
+	}
+	f, err := (Query{MinMemoryGB: 32, MinStorageGB: 1024}).Filter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, unknown := Select(sales, f)
+	if len(groups) != 1 || groups[0].Sales[0].PartNumber != "P48" {
+		t.Fatalf("应只命中 48gb+1tb 的 P48,得到 %+v", groups)
+	}
+	if unknown != 1 {
+		t.Errorf("满足存储下限但缺内存维度的 P_NOMEM 应计入 unknown=1,得到 %d", unknown)
+	}
+}
