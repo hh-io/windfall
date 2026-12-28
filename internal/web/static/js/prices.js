@@ -966,8 +966,9 @@ export function mount(view, { meta, params, setParams }) {
     return { nodes };
   }
 
-  function variantLabel(x) {
+  function variantLabel(x, prefix = '') {
     if (x.dims[K.color]) return (colorName(x) || fmtCap(x.dims[K.color])) + (x.nano ? ' · 纳米纹理' : '');
+    if (prefix && x.title && x.title.startsWith(prefix)) return '…' + x.title.slice(prefix.length).trim();
     return x.nano ? '纳米纹理' : (x.title || model.label);
   }
 
@@ -992,12 +993,14 @@ export function mount(view, { meta, params, setParams }) {
       }, label)));
 
     // 同一矩阵格包含多个有历史记录的外观/屏幕版本时提供切换胶囊,单版本多外观时标明该曲线所属版本,避免与上方合并汇总混淆。
+    const titlePrefix = commonPrefix(withHist.filter((x) => !x.dims[K.color]).map((x) => x.title));
     const verSwitch = withHist.length > 1
       ? h('div', { class: 'pd-vers', role: 'group', 'aria-label': '切换历史走势版本' },
         withHist.map((x) => h('button', {
           class: 'pill', type: 'button', 'aria-pressed': String(x.key === activeSku.key),
+          title: x.title || '',
           onclick: () => { st.histSku = x.key; renderDetail(); },
-        }, x.dims[K.color] ? dot(x) : null, variantLabel(x))))
+        }, x.dims[K.color] ? dot(x) : null, h('span', { class: 'ver-lbl', text: variantLabel(x, titlePrefix) }))))
       : null;
     const singleVerNote = withHist.length === 1 && xs.length > 1
       ? h('span', { class: 'pd-hist-sub', text: `· ${variantLabel(activeSku)}` })
