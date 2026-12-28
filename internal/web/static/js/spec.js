@@ -54,15 +54,17 @@ export function normalizeChip(raw) {
   return `${m[1].toUpperCase()}${m[2]}${m[3] ? ' ' + m[3][0].toUpperCase() + m[3].slice(1).toLowerCase() : ''}`;
 }
 
-// normalizeCap 把手输的容量整理成上游维度取值写法("48" / "48 GB" → "48gb","2 TB" → "2tb")。
+// normalizeCap 把手输的容量整理成上游维度取值写法("48" / "48 GB" → "48gb","1024GB" / "2 TB" → "1tb" / "2tb")。
+// 上游对 1TB 及以上一律写 "1tb" 而非 "1024gb",dimensions 做字面精确匹配,必须归整到同一单位。
 export function normalizeCap(raw, { defaultUnit = 'gb' } = {}) {
-  const m = /^\s*(\d{1,4})\s*(gb|tb)?\s*$/i.exec(raw || '');
+  const m = /^\s*(\d{1,5})\s*(gb|tb)?\s*$/i.exec(raw || '');
   if (!m) return '';
   const n = Number(m[1]);
   if (!n || n <= 0) return '';
   let unit = (m[2] || '').toLowerCase();
   if (!unit) unit = defaultUnit === 'tb' && n <= 16 ? 'tb' : 'gb';
-  return `${n}${unit}`;
+  const gb = unit === 'tb' ? n * 1024 : n;
+  return fmtGB(gb).toLowerCase();
 }
 
 export function blankConds() {
@@ -129,7 +131,6 @@ export function fromRule(rule, regions) {
   if (!model || model.values.length !== 1) return fail('没有限定在一个机型');
 
   const conds = blankConds();
-  const notes = [];
   conds.chips = [...(rule.chips || [])];
   conds.cpu = rule.min_cpu_cores || 0;
   conds.gpu = rule.min_gpu_cores || 0;
@@ -158,7 +159,7 @@ export function fromRule(rule, regions) {
       conds.dims[d.key] = [...d.values];
     }
   }
-  return { ok: true, region, category: rule.categories[0], model: model.values[0], conds, notes, urgent: Boolean(rule.urgent) };
+  return { ok: true, region, category: rule.categories[0], model: model.values[0], conds, urgent: Boolean(rule.urgent) };
 }
 
 // describe 把规则写成一组可读的短语,提醒页的卡片用。legend 把维度键翻成上游给的中文名。

@@ -598,7 +598,7 @@ groups with no match at all are collapsed and can be expanded.
 
 ### 5. Price History
 
-Filter by region, category, and an inline cascading filter bar (model → chip → memory → storage): selecting a model narrows downstream chips, memory, and storage to tiers actually seen for that model, with both exact multi-select and `≥` lower-bound modes for memory (OR within one field, AND across fields — same as `-history`).
+Filter by region, category, and an inline cascading filter bar (model → chip → memory → storage): selecting a model narrows downstream chips, memory, and storage to tiers actually seen for that model, with both exact multi-select and `≥` lower-bound modes for memory and storage (OR within one field, AND across fields — same as `-history`).
 The single-configuration view shows a stepped price line across its sales (shaded bands mark in-stock periods, the dashed line is the all-time low, hovering reads out any moment's price); switch to "多规格对比" at the top right to compare multiple memory or chip tiers on one shared chart and table.
 Filters live in the address bar, so refreshing or bookmarking returns to the same view.
 

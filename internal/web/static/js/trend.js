@@ -278,8 +278,12 @@ export function drawStepChart(plot, g, now, range, width, { compact = false } = 
   }
   for (const dl of deltas.slice(-8)) {
     const diff = dl.to - dl.from;
+    const nearRight = x(dl.at) > width - m.r - 52;
     nodes.push(s('text', {
-      class: ['delta', diff > 0 && 'up'], x: r1(x(dl.at) + 6), y: r1((y(dl.from) + y(dl.to)) / 2 + 4),
+      class: ['delta', diff > 0 && 'up'],
+      x: r1(x(dl.at) + (nearRight ? -6 : 6)),
+      y: r1((y(dl.from) + y(dl.to)) / 2 + 4),
+      'text-anchor': nearRight ? 'end' : 'start',
     }, (diff > 0 ? '+' : '−') + fmtAmount(Math.abs(diff))));
   }
 

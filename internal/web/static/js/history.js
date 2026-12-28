@@ -51,6 +51,7 @@ export function mount(view, { meta, params, setParams }) {
 
   const allCategories = [...meta.categories, ...meta.archive_only];
   const initMinMem = Math.max(0, Number(params.get('min_memory_gb')) || 0);
+  const initMinSto = Math.max(0, Number(params.get('min_storage_gb')) || 0);
   const st = {
     region: meta.regions.includes(params.get('region')) ? params.get('region') : meta.regions[0],
     category: allCategories.includes(params.get('category')) ? params.get('category') : allCategories[0],
@@ -61,13 +62,16 @@ export function mount(view, { meta, params, setParams }) {
     mode: params.get('mode') === 'compare' ? 'compare' : 'single',
     memMode: initMinMem > 0 ? 'min' : 'exact',
     minMem: initMinMem,
+    stoMode: initMinSto > 0 ? 'min' : 'exact',
+    minSto: initMinSto,
     dims: {
       model: (params.get('model') || '').split(',').filter(Boolean),
       chip: (params.get('chip') || '').split(',').filter(Boolean),
       memory: initMinMem > 0 ? [] : (params.get('memory') || '').split(',').filter(Boolean),
-      storage: (params.get('storage') || '').split(',').filter(Boolean),
+      storage: initMinSto > 0 ? [] : (params.get('storage') || '').split(',').filter(Boolean),
     },
   };
+  const isComparing = () => st.mode === 'compare' && (data?.groups?.length || 0) > 1;
   let data = null;
   let ctrl = null;
   let scrolledInit = false;
@@ -95,7 +99,8 @@ export function mount(view, { meta, params, setParams }) {
     if (st.dims.chip.length) p.set('chip', st.dims.chip.join(','));
     if (st.memMode === 'min' && st.minMem > 0) p.set('min_memory_gb', String(st.minMem));
     else if (st.dims.memory.length) p.set('memory', st.dims.memory.join(','));
-    if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
+    if (st.stoMode === 'min' && st.minSto > 0) p.set('min_storage_gb', String(st.minSto));
+    else if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
     if (st.status !== 'all') p.set('status', st.status);
     if (st.q) p.set('q', st.q);
     if (st.sel) p.set('sel', st.sel);
@@ -110,14 +115,15 @@ export function mount(view, { meta, params, setParams }) {
     if (st.dims.chip.length) p.set('chip', st.dims.chip.join(','));
     if (st.memMode === 'min' && st.minMem > 0) p.set('min_memory_gb', String(st.minMem));
     else if (st.dims.memory.length) p.set('memory', st.dims.memory.join(','));
-    if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
+    if (st.stoMode === 'min' && st.minSto > 0) p.set('min_storage_gb', String(st.minSto));
+    else if (st.dims.storage.length) p.set('storage', st.dims.storage.join(','));
     if (st.q) p.set('q', st.q);
     return p;
   }
 
   function hasAnyFilter() {
     return Boolean(st.dims.model.length || st.dims.chip.length || st.dims.memory.length ||
-      st.minMem > 0 || st.dims.storage.length || st.status !== 'all' || st.q);
+      st.minMem > 0 || st.dims.storage.length || st.minSto > 0 || st.status !== 'all' || st.q);
   }
 
   const reloadSoon = debounce(() => load(), 120);
@@ -158,17 +164,23 @@ export function mount(view, { meta, params, setParams }) {
       sub.textContent = `档案始于 ${fmtDate(data.since, { year: true })},共 ${fmtCount(data.total_sales)} 次售卖。按机型、芯片与内存快速查看或对比历次翻新价。`;
     }
     const canCompare = data.groups.length > 1;
+    const comparing = isComparing();
     modeWrap.replaceChildren(
       h('div', { class: 'seg sm', role: 'group', 'aria-label': '展示模式' },
         [['single', '单配置详单'], ['compare', '多规格对比']].map(([v, label]) => h('button', {
           type: 'button',
-          'aria-pressed': String(st.mode === v),
+          'aria-pressed': String(v === 'compare' ? comparing : !comparing),
           disabled: v === 'compare' && !canCompare,
           title: v === 'compare' && !canCompare ? '筛出至少 2 个配置后可同图对比走势' : '',
           onclick: () => {
             st.mode = v;
+            if (v === 'compare') {
+              body.classList.remove('show-detail');
+              view.classList.remove('detail-open');
+            }
             syncURL();
             renderHead();
+            renderList();
             renderDetail();
           },
         }, label))),
@@ -192,6 +204,8 @@ export function mount(view, { meta, params, setParams }) {
     st.dims = { model: [], chip: [], memory: [], storage: [] };
     st.minMem = 0;
     st.memMode = 'exact';
+    st.minSto = 0;
+    st.stoMode = 'exact';
     st.sel = '';
     load();
   });
@@ -232,7 +246,7 @@ export function mount(view, { meta, params, setParams }) {
   }
 
   function renderModelsBar() {
-    const opts = data?.options?.models || [];
+    const opts = mergeSelected(data?.options?.models || [], st.dims.model);
     if (!opts.length) {
       modelPillsEl.replaceChildren();
       return;
@@ -246,6 +260,7 @@ export function mount(view, { meta, params, setParams }) {
         st.dims.memory = [];
         st.dims.storage = [];
         st.minMem = 0;
+        st.minSto = 0;
         st.sel = '';
         load();
       },
@@ -253,7 +268,7 @@ export function mount(view, { meta, params, setParams }) {
     const btns = opts.map((o) => {
       const on = st.dims.model.includes(o.value);
       return h('button', {
-        class: 'pill', type: 'button', 'aria-pressed': String(on),
+        class: ['pill', o.stale && 'ghost'], type: 'button', 'aria-pressed': String(on),
         onclick: () => {
           // 切机型时清掉下级规格(芯片/内存/存储),避免带着 MacBook Pro 的 M5 Pro 切到 Mac Studio 出现空列表。
           st.dims.model = on && st.dims.model.length === 1 ? [] : [o.value];
@@ -261,6 +276,7 @@ export function mount(view, { meta, params, setParams }) {
           st.dims.memory = [];
           st.dims.storage = [];
           st.minMem = 0;
+          st.minSto = 0;
           st.sel = '';
           load();
         },
@@ -280,19 +296,20 @@ export function mount(view, { meta, params, setParams }) {
     reloadSoon();
   }
 
-  function switchMemMode(mode, memOpts) {
-    if (st.memMode === mode) return;
-    st.memMode = mode;
+  function switchCapMode(kind, mode, capOpts) {
+    const modeField = kind === 'memory' ? 'memMode' : 'stoMode';
+    const minField = kind === 'memory' ? 'minMem' : 'minSto';
+    if (st[modeField] === mode) return;
+    st[modeField] = mode;
     if (mode === 'min') {
-      const gbs = st.dims.memory.map(gbOf).filter((g) => g > 0);
-      st.minMem = gbs.length ? Math.min(...gbs) : 0;
-      st.dims.memory = [];
+      const gbs = st.dims[kind].map(gbOf).filter((g) => g > 0);
+      st[minField] = gbs.length ? Math.min(...gbs) : 0;
+      st.dims[kind] = [];
     } else {
-      if (st.minMem > 0) {
-        const matched = memOpts.map((o) => o.value).filter((v) => gbOf(v) >= st.minMem);
-        st.dims.memory = matched;
+      if (st[minField] > 0) {
+        st.dims[kind] = capOpts.map((o) => o.value).filter((v) => gbOf(v) >= st[minField]);
       }
-      st.minMem = 0;
+      st[minField] = 0;
     }
     st.sel = '';
     renderSpecRows();
@@ -303,6 +320,51 @@ export function mount(view, { meta, params, setParams }) {
     const byVal = new Map(opts.map((o) => [o.value, o]));
     const extra = selected.filter((v) => !byVal.has(v)).map((v) => ({ value: v, count: 0, stale: true }));
     return [...opts, ...extra];
+  }
+
+  function renderCapRow(kind, label, rawOpts) {
+    const modeField = kind === 'memory' ? 'memMode' : 'stoMode';
+    const minField = kind === 'memory' ? 'minMem' : 'minSto';
+    const merged = mergeSelected(rawOpts, st.dims[kind]);
+    if (!merged.length && !(st[minField] > 0)) return null;
+
+    const modeSwitch = h('div', { class: 'seg xs', role: 'group', 'aria-label': `${label}筛选模式` },
+      [['exact', '多选'], ['min', '≥ 下限']].map(([m, text]) => h('button', {
+        type: 'button', 'aria-pressed': String(st[modeField] === m),
+        onclick: () => switchCapMode(kind, m, rawOpts),
+      }, text)));
+
+    let pills;
+    if (st[modeField] === 'min') {
+      const seenGBs = new Set(rawOpts.map((o) => gbOf(o.value)).filter((g) => g > 0));
+      const gbs = [...new Set([...seenGBs, st[minField]].filter((g) => g > 0))].sort((a, b) => a - b);
+      pills = [
+        h('button', {
+          class: 'pill', type: 'button', 'aria-pressed': String(!st[minField]),
+          onclick: () => { if (st[minField]) { st[minField] = 0; st.sel = ''; load(); } },
+        }, '不限'),
+        ...gbs.map((gb) => h('button', {
+          class: ['pill', !seenGBs.has(gb) && 'ghost'], type: 'button',
+          'aria-pressed': String(st[minField] === gb),
+          onclick: () => { st[minField] = st[minField] === gb ? 0 : gb; st.sel = ''; load(); },
+        }, `≥ ${fmtGB(gb)}`)),
+      ];
+    } else {
+      pills = [
+        h('button', {
+          class: 'pill', type: 'button', 'aria-pressed': String(!st.dims[kind].length),
+          onclick: () => { if (st.dims[kind].length) { st.dims[kind] = []; st.sel = ''; load(); } },
+        }, '不限'),
+        ...merged.map((o) => h('button', {
+          class: ['pill', o.stale && 'ghost'], type: 'button',
+          'aria-pressed': String(st.dims[kind].includes(o.value)),
+          onclick: () => toggleDim(kind, o.value),
+        }, fmtCap(o.value), h('span', { class: 'c', text: String(o.count) }))),
+      ];
+    }
+    return h('div', { class: 'pf-row' },
+      h('span', { class: 'pf-lbl', text: label }),
+      h('div', { class: 'pf-opts' }, modeSwitch, h('span', { class: 'pf-div', 'aria-hidden': 'true' }), ...pills));
   }
 
   function renderSpecRows() {
@@ -328,59 +390,10 @@ export function mount(view, { meta, params, setParams }) {
           }, o.value, h('span', { class: 'c', text: String(o.count) }))))));
     }
 
-    const mems = mergeSelected(opts.memory || [], st.dims.memory);
-    if (mems.length || st.minMem > 0) {
-      const modeSwitch = h('div', { class: 'seg xs mode-seg', role: 'group', 'aria-label': '内存筛选模式' },
-        [['exact', '多选'], ['min', '≥ 下限']].map(([m, label]) => h('button', {
-          type: 'button', 'aria-pressed': String(st.memMode === m),
-          onclick: () => switchMemMode(m, opts.memory || []),
-        }, label)));
-      let memPills;
-      if (st.memMode === 'min') {
-        const gbs = [...new Set([...mems.map((o) => gbOf(o.value)), st.minMem].filter((g) => g > 0))].sort((a, b) => a - b);
-        memPills = [
-          h('button', {
-            class: 'pill', type: 'button', 'aria-pressed': String(!st.minMem),
-            onclick: () => { if (st.minMem) { st.minMem = 0; st.sel = ''; load(); } },
-          }, '不限'),
-          ...gbs.map((gb) => h('button', {
-            class: 'pill', type: 'button', 'aria-pressed': String(st.minMem === gb),
-            onclick: () => { st.minMem = st.minMem === gb ? 0 : gb; st.sel = ''; load(); },
-          }, `≥ ${fmtGB(gb)}`)),
-        ];
-      } else {
-        memPills = [
-          h('button', {
-            class: 'pill', type: 'button', 'aria-pressed': String(!st.dims.memory.length),
-            onclick: () => { if (st.dims.memory.length) { st.dims.memory = []; st.sel = ''; load(); } },
-          }, '不限'),
-          ...mems.map((o) => h('button', {
-            class: ['pill', o.stale && 'ghost'], type: 'button',
-            'aria-pressed': String(st.dims.memory.includes(o.value)),
-            onclick: () => toggleDim('memory', o.value),
-          }, fmtCap(o.value), h('span', { class: 'c', text: String(o.count) }))),
-        ];
-      }
-      rows.push(h('div', { class: 'pf-row' },
-        h('span', { class: 'pf-lbl', text: '内存' }),
-        h('div', { class: 'pf-opts' }, modeSwitch, h('span', { class: 'pf-div', 'aria-hidden': 'true' }), ...memPills)));
-    }
-
-    const stos = mergeSelected(opts.storage || [], st.dims.storage);
-    if (stos.length) {
-      rows.push(h('div', { class: 'pf-row' },
-        h('span', { class: 'pf-lbl', text: '存储' }),
-        h('div', { class: 'pf-opts' },
-          h('button', {
-            class: 'pill', type: 'button', 'aria-pressed': String(!st.dims.storage.length),
-            onclick: () => { if (st.dims.storage.length) { st.dims.storage = []; st.sel = ''; load(); } },
-          }, '不限'),
-          stos.map((o) => h('button', {
-            class: ['pill', o.stale && 'ghost'], type: 'button',
-            'aria-pressed': String(st.dims.storage.includes(o.value)),
-            onclick: () => toggleDim('storage', o.value),
-          }, fmtCap(o.value), h('span', { class: 'c', text: String(o.count) }))))));
-    }
+    const memRow = renderCapRow('memory', '内存', opts.memory || []);
+    if (memRow) rows.push(memRow);
+    const stoRow = renderCapRow('storage', '存储', opts.storage || []);
+    if (stoRow) rows.push(stoRow);
 
     if (hasAnyFilter() && data) {
       const sales = data.groups.reduce((n, g) => n + g.sales.length, 0);
@@ -392,6 +405,8 @@ export function mount(view, { meta, params, setParams }) {
             st.dims = { model: [], chip: [], memory: [], storage: [] };
             st.minMem = 0;
             st.memMode = 'exact';
+            st.minSto = 0;
+            st.stoMode = 'exact';
             st.status = 'all';
             st.q = '';
             st.sel = '';
@@ -427,7 +442,7 @@ export function mount(view, { meta, params, setParams }) {
       const color = colorName(g);
       const specs = specTags(g);
       const btn = h('button', {
-        class: 'grp', type: 'button', 'aria-current': String(g.key === st.sel && st.mode === 'single'),
+        class: 'grp', type: 'button', 'aria-current': String(g.key === st.sel && !isComparing()),
         title: g.title,
         onclick: () => {
           st.sel = g.key;
@@ -474,11 +489,15 @@ export function mount(view, { meta, params, setParams }) {
   function renderDetail() {
     resizeObs?.disconnect();
     cancelAnimationFrame(drawFrame);
+    const comparing = isComparing();
+    body.classList.toggle('is-compare', comparing);
     if (!data?.groups?.length) {
       detailEl.replaceChildren(emptyState('选一个配置', '左侧列表里的每一行是同一配置的全部售卖。'));
       return;
     }
-    if (st.mode === 'compare' && data.groups.length > 1) {
+    if (comparing) {
+      body.classList.remove('show-detail');
+      view.classList.remove('detail-open');
       renderCompare();
       return;
     }
@@ -582,6 +601,9 @@ export function mount(view, { meta, params, setParams }) {
         onclick: () => {
           st.sel = g.key;
           st.mode = 'single';
+          body.classList.add('show-detail');
+          view.classList.add('detail-open');
+          scrollTo(0, 0);
           syncURL();
           renderHead();
           renderList();
@@ -604,7 +626,11 @@ export function mount(view, { meta, params, setParams }) {
         h('span', { class: 'r', text: '历史最高' }), h('span', { class: 'r', text: '上架' })),
       ...tableRows);
 
-    detailEl.replaceChildren(head, chartWrap, table);
+    const truncNote = data.truncated
+      ? h('p', { class: 'note info', text: '匹配的配置超过 300 个,当前仅基于最近上架的 300 个配置汇总对比;建议点选上方机型或芯片进一步收窄范围。' })
+      : null;
+
+    detailEl.replaceChildren(...[head, truncNote, chartWrap, table].filter(Boolean));
 
     let lastWidth = 0;
     const draw = () => {
