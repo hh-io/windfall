@@ -65,6 +65,37 @@ func TestParseOverviewMemoryIgnoresBandwidth(t *testing.T) {
 	}
 }
 
+// 实测 Mac Studio(如 G1CEHCH/A)与 10Gb 版 Mac mini 的概述里含 "10Gb 以太网端口"。
+// 小写 b 表示网卡速率(Gigabit)而非容量(GB),正则若加 (?i) 会把它当成 10GB 塞进候选,
+// 导致所有带 10Gb 网口的机器补齐内存必败。
+func TestParseOverviewMemoryIgnoresGigabitEthernet(t *testing.T) {
+	cases := map[string]struct {
+		items    string
+		capacity string
+		want     string
+	}{
+		"CN Mac Studio": {
+			items: `{"value":"256GB 统一内存"},{"value":"8TB 固态硬盘¹"},` +
+				`{"value":"背面：四个雷雳\u00a05 端口，一个 HDMI 端口，一个 10Gb 以太网端口，一个耳机插孔"}`,
+			capacity: "8tb",
+			want:     "256gb",
+		},
+		"US Mac mini 10Gb Ethernet": {
+			items:    `{"value":"24GB unified memory"},{"value":"512GB SSD"},{"value":"10Gb Ethernet"}`,
+			capacity: "512gb",
+			want:     "24gb",
+		},
+	}
+	for name, tc := range cases {
+		html := []byte(`window.pageLevelData.Overview = {"tiles":{"groups":{"items":[` +
+			`{"value":{"mutiValueAttributeSelector":{"attributeList":{"items":[` + tc.items + `]}}}}]}}};` + "\n")
+		mem, err := ParseOverviewMemory(html, tc.capacity)
+		if err != nil || mem != tc.want {
+			t.Errorf("%s: 期望 %s,实际 %q err=%v", name, tc.want, mem, err)
+		}
+	}
+}
+
 // 法语站用 Go/To 表示 GB/TB,且数字与单位之间是**不间断空格**(实测 "24\u00a0Go")。
 // Go 的 \s 不含 U+00A0,只写 \s* 会让整个法国站的补齐静默失效——这里用真实码位守着。
 func TestParseOverviewMemoryFrenchUnits(t *testing.T) {

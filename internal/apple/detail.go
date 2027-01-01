@@ -64,12 +64,17 @@ type overviewDoc struct {
 // 那需要为 19 个地区维护一张多语言表,而单位写法(GB/TB,法语 Go/To)只有寥寥几种。
 // 区分内存与存储改用锚点法,见 ParseOverviewMemory。
 //
+// 刻意区分大小写(不加 `(?i)`):实测 Mac Studio 与选配 10Gb 网口的 Mac mini
+// 概述里写着 "一个 10Gb 以太网端口"(小写 b 表示千兆位速率而非字节容量),
+// 忽略大小写会把 "10Gb" 误当成 10GB 容量塞进候选列表,导致候选变成两条而永久放弃补齐。
+// 各站点内存/存储单位均写作大写 GB/TB 或法语 Go/To,大小写敏感即可排除网卡速率。
+//
 // 数字与单位之间的空白不能只写 `\s`:Go 的 `\s` 只等价于 [\t\n\f\r ],
 // **不含不间断空格**。实测法国站写的是 "24\u00a0Go",只写 `\s*` 会一条都匹配不上,
 // 而失败方式是静默的——概述里找不到任何容量条目,整个地区的补齐悄悄失效。
 // 与 filter 包的 dashNormalizer 同源的坑,那里的注释记着同一段教训。
 // 见 unicodeSpaces。
-var capacityRE = regexp.MustCompile(`(?i)\b(\d{1,4})` + unicodeSpaces + `*(GB|TB|Go|To)\b`)
+var capacityRE = regexp.MustCompile(`\b(\d{1,4})` + unicodeSpaces + `*(GB|TB|Go|To)\b`)
 
 // unicodeSpaces 覆盖各站点混用的空白。刻意用 `\p{Zs}`(Unicode 空格分隔符整类)
 // 而不是手抄一张码位表:实测见过 U+00A0(法)、U+202F、U+2009、U+3000,
