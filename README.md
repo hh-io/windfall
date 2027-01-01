@@ -565,8 +565,7 @@ Models are listed on the left by product line (Mac laptops, Mac desktops, displa
   An empty cell means that combination has never appeared in the archive, so the available tiers are visible at a glance. Models without memory or storage (watches, displays) use the list.
 - **List**: one row per configuration, with its finishes merged into the row. Products without a finish dimension (watch bands, Mac mini Ethernet) differ only in the title,
   so each gets its own row, with the part of the title shared by the whole group trimmed off.
-- **Details**: by default the right-hand panel plots the 90-day daily lowest in-stock price trend split by active filter & spec tier (memory tier, chip, or screen size; broken on days
-  with nothing in stock; backed by the history archive and hidden when the archive is off) with a link to compare on the Price History page. Click a cell or row to embed that
+- **Details**: by default the right-hand panel groups the active scope by concrete configuration (merging finishes only, never mixing different models, memory, or storage into one misleading line): when ≤ 6 configurations match it plots each configuration's 90-day trend (broken on days with nothing in stock); when more match it lists configurations that actually changed price in the archive, with a link to pick up to 6 configurations on the Price History page (backed by the history archive and hidden when the archive is off). Click a cell or row to embed that
   configuration's stepped price-history chart alongside its finishes: price, stock state, part numbers, store link and full price-history link. The source has no official list price, so the trend can only compare refurbished prices with themselves.
 - Configurations listed before but out of stock now are included by default ("含已下架"); switch to "只看在架" for in-stock only.
 - **"In stock" is not a quantity**: the data source has no stock counts, only whether a part number is listed right now.
@@ -599,7 +598,7 @@ groups with no match at all are collapsed and can be expanded.
 ### 5. Price History
 
 Filter by region, category, and an inline cascading filter bar (model → chip → memory → storage): selecting a model narrows downstream chips, memory, and storage to tiers actually seen for that model, with both exact multi-select and `≥` lower-bound modes for memory and storage (OR within one field, AND across fields — same as `-history`).
-The single-configuration view shows a stepped price line across its sales (shaded bands mark in-stock periods, the dashed line is the all-time low, hovering reads out any moment's price); switch to "多规格对比" at the top right to compare multiple memory or chip tiers on one shared chart and table.
+The single-configuration view shows a stepped price line across its sales (shaded bands mark in-stock periods, the dashed line is the all-time low, hovering reads out any moment's price); switch to "多规格对比" at the top right to check up to 6 concrete configurations (grouped by SPU, chip, cores, memory, storage, and nano-texture, merging finishes only) on one shared chart and table.
 Filters live in the address bar, so refreshing or bookmarking returns to the same view.
 
 - Grouping and filtering share code with `-history`, so the web page and the terminal agree.

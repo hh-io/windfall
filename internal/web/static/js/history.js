@@ -6,7 +6,7 @@ import {
   fmtPrice, fmtAmount, fmtDate, fmtDateTime, fmtDuration, fmtCount, toDate,
 } from './lib.js';
 import { fmtCap, fmtSize, gbOf, fmtGB } from './spec.js';
-import { trendChart, dailyTrend, drawStepChart, saleEnd } from './trend.js';
+import { trendChart, dailyTrend, drawStepChart, saleEnd, groupByConfig, labelConfigs } from './trend.js';
 
 const DAY = 86400000;
 const MAX_COMPARE = 6;
@@ -60,6 +60,8 @@ export function mount(view, { meta, params, setParams }) {
     sel: params.get('sel') || '',
     range: params.get('range') === '90d' ? '90d' : 'all',
     mode: params.get('mode') === 'compare' ? 'compare' : 'single',
+    cmpIds: [],
+    cmpCustom: false,
     memMode: initMinMem > 0 ? 'min' : 'exact',
     minMem: initMinMem,
     stoMode: initMinSto > 0 ? 'min' : 'exact',
@@ -547,33 +549,35 @@ export function mount(view, { meta, params, setParams }) {
   }
 
   function renderCompare() {
+    // 切换时间范围、勾选配置等操作会直接重绘对比视图,先清理上一次的 observer 与 rAF。
+    resizeObs?.disconnect();
+    resizeObs = null;
+    cancelAnimationFrame(drawFrame);
+
     const groups = data.groups;
     const now = Date.now();
     const symbol = groups[0].symbol;
     const days = st.range === '90d' ? 90 : 0;
 
-    // 优先按「芯片 + 内存」(单芯片时直接按内存档位)归组,便于直观对比 32GB/36GB/48GB 走势;
-    // 若同一档内存下只有存储或核心差异,退回按具体配置分别展示(最多 6 条)。
-    const distinctChips = new Set(groups.map((g) => g.chip).filter(Boolean));
-    const distinctMems = new Set(groups.map((g) => g.memory).filter(Boolean));
-    const bySeries = new Map();
-    for (const g of groups) {
-      let label;
-      if (distinctMems.size > 1 && distinctChips.size <= 1) {
-        label = fmtCap(g.memory) || '未知内存';
-      } else if (distinctChips.size > 1 && distinctMems.size >= 1) {
-        label = [g.chip, fmtCap(g.memory)].filter(Boolean).join(' · ') || g.model_label || '其他';
-      } else {
-        label = [g.chip, fmtCap(g.memory), fmtCap(g.storage), g.nano ? '纳米纹理' : ''].filter(Boolean).join(' · ') || g.title.slice(0, 18);
-      }
-      if (!bySeries.has(label)) bySeries.set(label, []);
-      bySeries.get(label).push(g);
+    // 严格按具体配置(SPU 机型+尺寸、芯片、核心数、内存、存储、纳米纹理)归组,仅合并外观颜色,
+    // 绝不跨机型或跨内存/存储压成一条假波动曲线;由用户在下方列表自由勾选最多 6 组对比。
+    const configs = labelConfigs(groupByConfig(groups));
+    const validIds = new Set(configs.map((c) => c.id));
+    st.cmpIds = st.cmpIds.filter((id) => validIds.has(id));
+    if (!st.cmpCustom || !st.cmpIds.length) {
+      st.cmpCustom = false;
+      st.cmpIds = configs.slice(0, MAX_COMPARE).map((c) => c.id);
     }
-    const entries = [...bySeries.entries()]
-      .sort((a, b) => Math.min(...a[1].map((x) => x.low)) - Math.min(...b[1].map((x) => x.low)));
-    const shown = entries.slice(0, MAX_COMPARE);
-    const series = shown.map(([label, gs], idx) => ({
-      label, slot: idx, points: dailyTrend(gs, { days, now }),
+
+    const slotById = new Map(st.cmpIds.map((id, idx) => [id, idx]));
+    const picked = st.cmpIds
+      .map((id) => configs.find((c) => c.id === id))
+      .filter(Boolean);
+    const series = picked.map((c) => ({
+      label: c.label,
+      endPrice: true,
+      slot: slotById.get(c.id),
+      points: dailyTrend(c.groups, { days, now }),
     })).filter((sr) => sr.points.length);
 
     const rangeSeg = h('span', { class: 'seg sm', role: 'group', 'aria-label': '时间范围' },
@@ -582,53 +586,97 @@ export function mount(view, { meta, params, setParams }) {
         onclick: () => { st.range = v; syncURL(); renderCompare(); },
       }, label)));
 
+    const resetCmpBtn = st.cmpCustom
+      ? h('button', {
+        class: 'linkish', type: 'button',
+        onclick: () => { st.cmpCustom = false; st.cmpIds = []; renderCompare(); },
+      }, '恢复默认')
+      : null;
+
     const chartWrap = h('div', { class: 'cmp-chart' });
     const head = h('div', { class: 'detail-head' },
       h('div', null,
         h('h2', { text: '多规格历史价格对比' }),
         h('p', {
-          text: entries.length > MAX_COMPARE
-            ? `已按规格归为 ${entries.length} 组,走势图展示价格最低的前 ${MAX_COMPARE} 组(按每日最低在架价);可继续增加条件收窄范围。`
-            : `共对比 ${series.length} 组规格的每日最低在架价;点击下方任意配置行可切回该配置的完整阶梯详单。`,
+          text: `共 ${configs.length} 个具体配置(仅合并外观颜色,不混画不同机型、内存或存储),当前已选 ${picked.length} 组同图对比;勾选下方配置可自由切换(最多 ${MAX_COMPARE} 组),点配置名查看单品详单。`,
         })),
-      rangeSeg);
+      h('div', { class: 'detail-acts' }, resetCmpBtn, rangeSeg));
 
-    const tableRows = [...groups]
-      .sort((a, b) => a.low - b.low)
-      .slice(0, 30)
-      .map((g) => h('button', {
-        class: 'cmp-row', type: 'button',
-        onclick: () => {
-          st.sel = g.key;
-          st.mode = 'single';
-          body.classList.add('show-detail');
-          view.classList.add('detail-open');
-          scrollTo(0, 0);
-          syncURL();
-          renderHead();
-          renderList();
-          renderDetail();
+    const togglePick = (id) => {
+      st.cmpCustom = true;
+      const i = st.cmpIds.indexOf(id);
+      if (i >= 0) {
+        if (st.cmpIds.length === 1) return;
+        st.cmpIds.splice(i, 1);
+      } else {
+        if (st.cmpIds.length >= MAX_COMPARE) return;
+        st.cmpIds.push(id);
+      }
+      renderCompare();
+    };
+
+    const maxRows = 120;
+    const topRows = configs.slice(0, maxRows);
+    const topIds = new Set(topRows.map((c) => c.id));
+    // 放宽筛选后,先前已勾选但排在 120 名之外的配置也置顶保留在表里,避免图上占槽却无法取消勾选。
+    const visibleConfigs = [...picked.filter((c) => !topIds.has(c.id)), ...topRows];
+    const tableRows = visibleConfigs.map((c) => {
+      const slot = slotById.get(c.id);
+      const checked = slot !== undefined;
+      const full = !checked && st.cmpIds.length >= MAX_COMPARE;
+      const rep = c.rep;
+      const colorCount = c.groups.length;
+      const subParts = [
+        ...specTags(rep),
+        colorCount > 1 ? `${colorCount} 种外观` : colorName(rep),
+        c.changed ? '调过价' : '',
+      ].filter(Boolean);
+      return h('div', { class: ['cmp-row', checked && 'picked'] },
+        h('button', {
+          class: ['cmp-chk', checked && `on s${slot}`],
+          type: 'button',
+          'aria-pressed': String(checked),
+          'aria-label': checked ? `从对比图移除 ${c.label}` : `加入对比图 ${c.label}`,
+          disabled: full || (checked && st.cmpIds.length === 1),
+          title: full ? `最多同时对比 ${MAX_COMPARE} 个配置,先取消一个再选` : (checked ? '取消对比' : '加入对比'),
+          onclick: () => togglePick(c.id),
+        }, checked ? '✓' : ''),
+        h('button', {
+          class: 'cmp-name-btn', type: 'button', title: rep.title,
+          onclick: () => {
+            st.sel = rep.key;
+            st.mode = 'single';
+            body.classList.add('show-detail');
+            view.classList.add('detail-open');
+            scrollTo(0, 0);
+            syncURL();
+            renderHead();
+            renderList();
+            renderDetail();
+          },
         },
-      },
-      h('span', { class: 'cmp-cfg', title: g.title },
-        h('b', { text: specHeadline(g) }),
-        h('span', { class: 'muted', text: [...specTags(g), colorName(g)].filter(Boolean).join(' · ') })),
-      h('span', { class: ['tag', g.on_sale ? 'k-ok' : 'k-mute'], text: g.on_sale ? '在售' : '已下架' }),
-      h('span', { class: 'num r', text: fmtPrice(g.current, g.symbol) }),
-      h('span', { class: 'num r good', text: fmtPrice(g.low, g.symbol) }),
-      h('span', { class: 'num r muted', text: fmtPrice(g.high, g.symbol) }),
-      h('span', { class: 'r muted', text: `${g.sales.length} 次` })));
+        h('span', { class: 'cmp-cfg' },
+          h('b', { text: c.label }),
+          h('span', { class: 'muted', text: subParts.join(' · ') }))),
+        h('span', { class: ['tag', c.onSale ? 'k-ok' : 'k-mute'], text: c.onSale ? '在售' : '已下架' }),
+        h('span', { class: 'num r', text: fmtPrice(c.current, rep.symbol) }),
+        h('span', { class: 'num r good', text: fmtPrice(c.low, rep.symbol) }),
+        h('span', { class: 'num r muted', text: fmtPrice(c.high, rep.symbol) }),
+        h('span', { class: 'r muted', text: `${c.salesCount} 次` }));
+    });
 
     const table = h('div', { class: 'cmp-table' },
       h('div', { class: 'cmp-row head' },
-        h('span', { text: '配置' }), h('span', { text: '状态' }),
+        h('span', { text: '对比' }), h('span', { text: '具体配置' }), h('span', { text: '状态' }),
         h('span', { class: 'r', text: '现价 / 末价' }), h('span', { class: 'r', text: '历史最低' }),
         h('span', { class: 'r', text: '历史最高' }), h('span', { class: 'r', text: '上架' })),
       ...tableRows);
 
     const truncNote = data.truncated
-      ? h('p', { class: 'note info', text: '匹配的配置超过 300 个,当前仅基于最近上架的 300 个配置汇总对比;建议点选上方机型或芯片进一步收窄范围。' })
-      : null;
+      ? h('p', { class: 'note info', text: '匹配的配置超过 300 个,当前仅基于最近上架的 300 个配置汇总;建议点选上方机型或芯片进一步收窄范围。' })
+      : (configs.length > maxRows
+        ? h('p', { class: 'note info', text: `共 ${configs.length} 个具体配置,表格仅列出价格最低的前 ${maxRows} 个;可点选上方筛选条件缩小范围。` })
+        : null);
 
     detailEl.replaceChildren(...[head, truncNote, chartWrap, table].filter(Boolean));
 

@@ -10,7 +10,7 @@ import {
   K, useKeys, fmtCap, fmtSize, gbOf, fmtGB, normalizeCap,
   groupLabel, groupRank, normalizeChip, blankConds, hasConds, toRule, fromRule, describe,
 } from './spec.js';
-import { trendChart, dailyTrend, drawStepChart } from './trend.js';
+import { trendChart, dailyTrend, drawStepChart, groupByConfig, labelConfigs } from './trend.js';
 
 const REFRESH_MS = 60000;
 // 这几个维度由专门的字段表达(尺寸、内存、存储)或决定了机型本身,不进「更多条件」。
@@ -660,9 +660,9 @@ export function mount(view, { meta, params, setParams }) {
     return list.some((x) => hits.has(x.key)) ? 'hit' : 'miss';
   }
 
-  function select(key) {
+  function select(key, histSku = '') {
     st.sel = st.sel === key ? '' : key;
-    st.histSku = '';
+    st.histSku = st.sel ? histSku : '';
     lastSummarySig = '';
     syncURL();
     renderBody();
@@ -828,50 +828,12 @@ export function mount(view, { meta, params, setParams }) {
     res.afterMount?.();
   }
 
-  function buildSummarySeries(groups) {
-    const now = Date.now();
-    if (!groups.length) return [];
-
-    const distinctMems = uniq(groups.map((g) => g.memory)).sort(byGB);
-    const distinctChips = uniq(groups.map((g) => g.chip)).sort(chipDesc);
-    const distinctSizes = uniq(groups.map((g) => g.size));
-    const memFiltered = (st.conds.memMode !== 'min' && st.conds.memVals.length > 1) ||
-      (st.conds.memMode === 'min' && st.conds.mem > 0);
-
-    // 优先按内存档位拆线(多选 32/36/48GB 或单芯片下多档内存),
-    // 其次按芯片拆线(避免 Mac Studio 的 M3 Ultra 与 M4 Max 混成断崖),最后按尺寸拆线。
-    let groupBy;
-    let order;
-    if (distinctMems.length > 1 && (memFiltered || distinctChips.length <= 1)) {
-      groupBy = (g) => g.memory || '';
-      order = distinctMems;
-    } else if (distinctChips.length > 1) {
-      groupBy = (g) => g.chip || '';
-      order = distinctChips;
-    } else if (distinctSizes.length > 1) {
-      groupBy = (g) => g.size || '';
-      order = model.spus.map((x) => x.size).filter(Boolean);
-    } else {
-      const pts = dailyTrend(groups, { days: 90, now });
-      return pts.length ? [{ label: model.label, slot: 0, points: pts }] : [];
+  function findSelKeyForConfig(c) {
+    const keys = new Set(c.groups.map((g) => g.key));
+    for (const [k, entry] of selMap) {
+      if (entry.skus.some((x) => keys.has(x.key))) return k;
     }
-
-    const buckets = new Map();
-    for (const g of groups) {
-      const k = groupBy(g);
-      if (!k) continue;
-      if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push(g);
-    }
-    return order
-      .filter((k) => buckets.has(k))
-      .slice(0, 6)
-      .map((k, idx) => ({
-        label: distinctSizes.includes(k) ? fmtSize(k) : (fmtCap(k) || k),
-        slot: idx,
-        points: dailyTrend(buckets.get(k), { days: 90, now }),
-      }))
-      .filter((sr) => sr.points.length);
+    return '';
   }
 
   function summary() {
@@ -880,7 +842,7 @@ export function mount(view, { meta, params, setParams }) {
     const nodes = [
       h('div', { class: 'pd-head' },
         h('div', { class: 'pd-hist-head' },
-          h('h2', { text: active ? '筛选条件历史走势' : '最低在架价走势' }),
+          h('h2', { text: active ? '筛选条件历史价格' : '历史价格概览' }),
           data.history_enabled && model.model
             ? h('a', { class: 'pd-more-link', href: histHref }, '历史对比 ', icon('external', 11))
             : null),
@@ -893,7 +855,7 @@ export function mount(view, { meta, params, setParams }) {
     const slot = h('div', { class: 'pd-trend-slot' });
     nodes.push(slot);
 
-    const mountSeries = (series, hintText) => {
+    const mountSeries = (series, hintText, extraSub = '') => {
       if (!series.length) {
         clearDetailObs();
         slot.replaceChildren(h('p', { class: 'muted', text: active ? '当前筛选条件在档案里还没有近 90 天的记录。' : '档案里还没有这个机型的价格记录。' }));
@@ -902,7 +864,7 @@ export function mount(view, { meta, params, setParams }) {
       const best = series.flatMap((x) => x.points).reduce((a, b) => (b.low < a.low ? b : a));
       const chartBox = h('div');
       slot.replaceChildren(
-        h('p', { class: 'pd-sub' }, '近 90 天最低 ', h('b', { class: 'num', text: fmtPrice(best.low, model.symbol) }), ` · ${best.day.slice(5).replace('-', '/')}`),
+        h('p', { class: 'pd-sub' }, '近 90 天最低 ', h('b', { class: 'num', text: fmtPrice(best.low, model.symbol) }), ` · ${best.day.slice(5).replace('-', '/')}${extraSub}`),
         chartBox,
         h('p', { class: 'hint', text: hintText }));
       observeWidth(chartBox, (w) => {
@@ -913,7 +875,7 @@ export function mount(view, { meta, params, setParams }) {
     const drawFallback = () => {
       const order = model.spus.map((x) => x.id);
       const series = model.spus.filter((x) => x.trend.length).map((x) => ({ label: fmtSize(x.size), slot: Math.min(order.indexOf(x.id), 2), points: x.trend }));
-      mountSeries(series, '每天取当天在架过的最低标价;断开的地方是那几天一件都没有。');
+      mountSeries(series, '按每日在架最低价绘制(不同商品上下架会引起波动);断开处表示当天无货。');
     };
 
     if (!model.model) {
@@ -945,9 +907,79 @@ export function mount(view, { meta, params, setParams }) {
     const renderFrom = (res) => {
       const rawGroups = res.groups || [];
       const groups = filterSet ? rawGroups.filter((g) => filterSet.has(g.key)) : rawGroups;
-      const hint = '按当前条件与规格档位分别取每日最低在架价;断开的地方是那几天无货。' +
-        (res.truncated ? ' (档案配置超过 300 个,仅汇总最近上架的 300 个配置)' : '');
-      mountSeries(buildSummarySeries(groups), hint);
+      // 严格按具体配置(仅合并外观颜色)归组,不再把不同内存/存储压成一条假波动曲线。
+      const configs = labelConfigs(groupByConfig(groups));
+      if (!configs.length) {
+        clearDetailObs();
+        slot.replaceChildren(h('p', { class: 'muted', text: active ? '当前筛选条件在档案里还没有历史记录。' : '档案里还没有这个机型的价格记录。' }));
+        return;
+      }
+
+      if (configs.length <= 6) {
+        const now = Date.now();
+        const plotted = configs
+          .map((c, idx) => ({ c, slot: idx, points: dailyTrend(c.groups, { days: 90, now }) }))
+          .filter((x) => x.points.length);
+        const series = plotted.map(({ c, slot, points }) => ({
+          label: c.label, endPrice: true, slot, points,
+        }));
+        const anyChanged = plotted.some(({ c }) => c.changed);
+        const hint = '按具体配置分别绘制(仅合并外观颜色,不混画不同内存或存储);断开处表示当天无货。' +
+          (res.truncated ? ' (档案配置超过 300 个,仅汇总最近上架的 300 个配置)' : '');
+        mountSeries(series, hint, anyChanged ? '' : ' · 均未调价');
+        return;
+      }
+
+      // 配置超过 6 个时不强行混画折线,改展示当前范围真实发生过调价的配置,点任意项直接定位到左侧格子。
+      clearDetailObs();
+      const changed = configs
+        .filter((c) => c.changed)
+        .sort((a, b) => (b.high - b.current) - (a.high - a.current) ||
+          (b.high - b.low) - (a.high - a.low) || a.low - b.low);
+      const lowAll = Math.min(...configs.map((c) => c.low));
+      const parts = [
+        h('p', { class: 'pd-sub' },
+          `共 ${configs.length} 个具体配置 · 历史最低 `,
+          h('b', { class: 'num', text: fmtPrice(lowAll, model.symbol) })),
+        h('p', { class: 'hint', text: '超过 6 个配置时不合并混画折线(避免把不同内存或存储的上下架误看成调价)。点左侧格子看单配置阶梯走势,或继续筛选缩小到 6 个以内。' }),
+      ];
+
+      if (changed.length) {
+        const maxShow = 10;
+        parts.push(h('div', { class: 'pd-changes' },
+          h('div', { class: 'pd-k', text: `档案中调过价的配置 · ${changed.length} 个` }),
+          ...changed.slice(0, maxShow).map((c) => {
+            const selKey = findSelKeyForConfig(c);
+            const drop = c.high - c.current;
+            const deltaText = drop > 0
+              ? `↓${fmtAmount(drop)}`
+              : `${fmtAmount(c.low)}–${fmtAmount(c.high)}`;
+            const inner = [
+              h('span', { class: 'pd-chg-name', title: c.rep.title, text: c.label }),
+              h('span', { class: 'pd-chg-price' },
+                h('span', { class: 'num', text: fmtPrice(c.current, model.symbol) }),
+                h('small', { class: ['num', drop > 0 && 'good'], text: deltaText })),
+            ];
+            const changedSkuKey = c.groups.find((g) => g.on_sale && g.low !== g.high)?.key
+              || c.groups.find((g) => g.low !== g.high)?.key
+              || c.rep.key;
+            if (selKey) {
+              return h('button', { class: 'pd-chg', type: 'button', onclick: () => select(selKey, changedSkuKey) }, ...inner);
+            }
+            const itemHist = historyParams({ selKey: changedSkuKey });
+            return h('a', { class: 'pd-chg', href: `#/history?${itemHist}` }, ...inner);
+          }),
+          changed.length > maxShow
+            ? h('p', { class: 'hint', text: `仅展示调价幅度最大的前 ${maxShow} 个配置。` })
+            : null));
+      } else {
+        parts.push(h('p', { class: 'note info', text: '档案中暂无单品调价记录(各配置标价保持稳定)。' }));
+      }
+      if (res.truncated) {
+        parts.push(h('p', { class: 'hint', text: '档案配置超过 300 个,仅汇总最近上架的 300 个配置。' }));
+      }
+      parts.push(h('a', { class: 'btn sm', href: histHref }, '去历史页勾选最多 6 个配置对比 ', icon('external', 12)));
+      slot.replaceChildren(...parts);
     };
 
     if (histData.has(qs)) {

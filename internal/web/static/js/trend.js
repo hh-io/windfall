@@ -1,10 +1,14 @@
 // 价格页与历史价格页共用的走势图组件:
-// 1. trendChart:多条折线对比(按尺寸、芯片或内存档位分组的逐日最低在架价);
-// 2. dailyTrend:把 /api/history 返回的配置组折算成逐日最低在架价序列(与 Go 的 withTrends 同一口径);
-// 3. drawStepChart:单配置的阶梯历史价格图(在售竖带、历史最低虚线、调价幅度、悬停读数)。
+// 1. configGroupKey / groupByConfig / labelConfigs:按完整具体配置归组(仅合并外观颜色,
+//    严格区分 SPU 机型+尺寸、芯片、核心数、内存、存储与纳米纹理),杜绝把不同价位配置的
+//    上下架波动混画成假调价曲线;
+// 2. trendChart:多条折线对比;
+// 3. dailyTrend:把 /api/history 返回的配置组折算成逐日最低在架价序列(与 Go 的 withTrends 同一口径);
+// 4. drawStepChart:单配置的阶梯历史价格图(在售竖带、历史最低虚线、调价幅度、悬停读数)。
 //
 // 某天一件都不在架时折线断开,而不是连成一条斜线:那几天根本没有价格,连起来等于编出数据。
 import { h, s, emptyState, fmtPrice, fmtAmount, fmtDate, fmtDateTime, niceStep, toDate } from './lib.js';
+import { fmtCap, fmtSize } from './spec.js';
 
 const DEFAULT_H = 220;
 const PAD = { top: 12, right: 76, bottom: 26, left: 56 };
@@ -30,6 +34,120 @@ function startOfDay(t) {
 
 export function saleEnd(sale, now) {
   return sale.delisted_at ? toDate(sale.delisted_at).getTime() : now;
+}
+
+// 去掉标题末尾的「 - 外观色」与不可见格式字符,保留写在标题里的实质差异(如网口、支架、纳米纹理)。
+function stripColorTitle(title) {
+  return String(title || '').replace(/\p{Cf}/gu, '').replace(/\s[-–—]\s[^-–—]+$/, '').trim().toLowerCase();
+}
+
+// configGroupKey 按具体配置归组:严格区分 SPU(地区/分类/机型/尺寸)、芯片、核心数、内存、存储、
+// 纳米纹理与标题实质差异,仅合并外观颜色不同的同配置 SKU;没有外观维度或缺少结构化规格时
+// 按 g.key 各自独立,绝不把不同配置混成一条曲线。
+export function configGroupKey(g) {
+  if (g.color && (g.memory || g.storage)) {
+    return [
+      g.region, g.category, g.model, g.size || '',
+      g.chip || '', g.cpu_cores || 0, g.gpu_cores || 0,
+      g.memory || '', g.storage || '', g.nano ? '1' : '0',
+      stripColorTitle(g.title),
+    ].join('|');
+  }
+  return g.key;
+}
+
+// groupByConfig 把 /api/history 的 groupJSON 列表合并成「按具体配置(仅合并颜色)」的条目,
+// 按历史最低价从低到高排序。
+export function groupByConfig(groups) {
+  const byId = new Map();
+  for (const g of groups || []) {
+    const id = configGroupKey(g);
+    let entry = byId.get(id);
+    if (!entry) {
+      entry = { id, groups: [] };
+      byId.set(id, entry);
+    }
+    entry.groups.push(g);
+  }
+  const out = [];
+  for (const entry of byId.values()) {
+    const gs = entry.groups;
+    const onSaleGs = gs.filter((x) => x.on_sale);
+    const repPool = onSaleGs.length ? onSaleGs : gs;
+    const rep = repPool.reduce((a, b) => (b.current < a.current ? b : a));
+    const low = Math.min(...gs.map((x) => x.low));
+    const high = Math.max(...gs.map((x) => x.high));
+    const current = Math.min(...repPool.map((x) => x.current));
+    const salesCount = gs.reduce((n, x) => n + (x.sales?.length || 0), 0);
+    // 只有单个 SKU 自身发生过涨跌价才记为「调过价」,避免极端上游脏数据造成误判。
+    const changed = gs.some((x) => x.low !== x.high);
+    out.push({
+      id: entry.id, rep, groups: gs, onSale: onSaleGs.length > 0,
+      low, high, current, salesCount, changed,
+    });
+  }
+  out.sort((a, b) => a.low - b.low || Number(b.onSale) - Number(a.onSale) || a.id.localeCompare(b.id));
+  return out;
+}
+
+// labelConfigs 为一组 configGroup 生成不重名、不丢 SPU 的可读标签(label)。
+export function labelConfigs(configs, { forceModel = false } = {}) {
+  const distinctModels = new Set(configs.map((c) => c.rep.model).filter(Boolean));
+  const distinctSizes = new Set(configs.map((c) => c.rep.size).filter(Boolean));
+  // 只有本批配置里确实存在内存维度(如 Mac)时,才为缺失内存的条目补「未知内存」;
+  // iPad / iPhone / Apple TV 等分类本身无内存维度,直接显示存储容量即可。
+  const hasMemory = configs.some((c) => c.rep.memory);
+  const showModel = forceModel || distinctModels.size > 1;
+  const showSize = distinctSizes.size > 1;
+
+  const baseLabel = (rep, withCores) => {
+    const parts = [];
+    if (showModel && rep.model_label) parts.push(rep.model_label);
+    if (showSize && rep.size) parts.push(fmtSize(rep.size));
+    if (rep.chip) parts.push(rep.chip);
+    if (withCores && rep.cpu_cores) {
+      parts.push(rep.gpu_cores ? `${rep.cpu_cores}/${rep.gpu_cores}核` : `${rep.cpu_cores}核`);
+    }
+    if (rep.memory || rep.storage) {
+      if (hasMemory) {
+        parts.push([fmtCap(rep.memory) || '未知内存', fmtCap(rep.storage) || '未知存储'].join('/'));
+      } else if (rep.storage) {
+        parts.push(fmtCap(rep.storage));
+      }
+    } else if (rep.chip) {
+      parts.push(hasMemory ? '未知内存/存储' : '未知存储');
+    }
+    if (rep.nano) parts.push('纳米纹理');
+    if (parts.length) return parts.join(' · ');
+    const t = String(rep.title || '').replace(/\p{Cf}/gu, '').replace(/\s[-–—]\s[^-–—]+$/, '').trim();
+    return t.length > 26 ? t.slice(0, 25) + '…' : (t || rep.model_label || rep.key);
+  };
+
+  // 先不带核心数生成标签;若同批里出现撞名(例如 M3 Ultra 28核 vs 32核、iMac 8核 vs 10核),
+  // 再给撞名项补核心数;仍撞名(例如有无千兆/10Gb 以太网)则补标题关键词或价格,确保每条线唯一可辨。
+  const counts = new Map();
+  const labels = configs.map((c) => {
+    const l = baseLabel(c.rep, false);
+    counts.set(l, (counts.get(l) || 0) + 1);
+    return l;
+  });
+  const counts2 = new Map();
+  const refined = configs.map((c, i) => {
+    const l = counts.get(labels[i]) > 1 ? baseLabel(c.rep, true) : labels[i];
+    counts2.set(l, (counts2.get(l) || 0) + 1);
+    return l;
+  });
+  return configs.map((c, i) => {
+    let label = refined[i];
+    if (counts2.get(label) > 1) {
+      const t = c.rep.title || '';
+      const extra = /10Gb/i.test(t) ? '10Gb网口'
+        : /千兆以太网|Gigabit/i.test(t) ? '千兆网口'
+          : fmtPrice(c.current, c.rep.symbol);
+      label = `${label} · ${extra}`;
+    }
+    return { ...c, label };
+  });
 }
 
 // dailyTrend 把一组 history groupJSON 折算成逐日最低在架价 [{ day, low, count }]。
@@ -127,12 +245,17 @@ export function trendChart(series, { symbol, width = 720, height = DEFAULT_H }) 
       if (!prev && !next) lines.push(s('circle', { class: `tp s${slot}`, cx: x(p.t), cy: y(p.v), r: 4 }));
     });
     const last = pts[pts.length - 1];
-    if (multi && last) ends.push({ y: y(last.v), x: x(last.t), label: sr.label });
+    if (multi && last) {
+      // endPrice 始终取折线末端实际纵坐标 last.v,避免与多外观或当日调价的末价对不上。
+      const rawEnd = sr.endPrice ? fmtAmount(last.v) : (sr.endLabel || sr.label || '');
+      const endText = rawEnd.length > 12 ? fmtAmount(last.v) : rawEnd;
+      ends.push({ y: y(last.v), x: x(last.t), label: endText, slot });
+    }
   }
-  // 线尾直接标注系列名,离得太近时往下错开,免得叠在一起。
+  // 线尾标注系列名或末价,按槽位着色,离得太近时往下错开,免得叠在一起。
   ends.sort((a, b) => a.y - b.y);
   for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 14) ends[i].y = ends[i - 1].y + 14;
-  const labels = ends.map((e) => s('text', { class: 'end', x: e.x + 8, y: e.y + 4, text: e.label }));
+  const labels = ends.map((e) => s('text', { class: `end s${e.slot}`, x: e.x + 8, y: e.y + 4, text: e.label }));
 
   const cross = s('line', { class: 'cross', y1: PAD.top, y2: H - PAD.bottom, hidden: true });
   const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '每日最低在架价走势' },
